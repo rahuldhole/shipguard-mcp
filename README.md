@@ -1,6 +1,10 @@
+<p align="center">
+  <img src="./static/icons/shipguard-icon.png" alt="ShipGuard MCP" width="84" height="84" />
+</p>
+
 # ShipGuard MCP
 
-> **Codegeist 2026** — *Apps for Software Teams* + *Best app with Atlassian MCP (`rovo:mcp`)*
+> **Codegeist 2026** — *Apps for Software Teams* + *Best app with Atlassian MCP (`rovo:mcp`)*  
 > **Theme:** Build with context. Ship with confidence.
 
 **ShipGuard MCP** is an Atlassian Forge app and Model Context Protocol (`rovo:mcp`) server that evaluates whether a Jira issue is safe to deploy by combining **Jira** blocker/security signals, **Confluence** rollback runbook verification, configurable **Forge KVS** policy gates, and a persistent pre-deploy audit trail.
@@ -55,3 +59,9 @@ forge install -s <your-site>.atlassian.net -p confluence -e development
 3. Open `SHIP-1` → **Apps → ShipGuard MCP** to view the `BLOCKED` readiness report, click **Record Pre-Deploy Check**, and click **Post Jira Comment**.
 4. Open **Apps → ShipGuard MCP** (Global Page) to customize **Release Policy Settings** and evaluate any issue key.
 5. Open **Rovo Studio → Tools → Connected apps → `shipguard-mcp`** to inspect and invoke all 4 MCP tools.
+
+---
+
+## Support & Privacy
+- **Privacy Policy:** [PRIVACY.md](./.github/PRIVACY.md)
+- **Customer Support:** [GitHub Issues](https://github.com/rahuldhole/shipguard-mcp/issues)
