@@ -1,0 +1,67 @@
+# Interactive Menu (ordered workflow)
+[tasks.menu]
+description = "Interactive ordered workflow menu (requires gum)"
+run = '''
+choice=$(gum choose \
+  "setup" \
+  "lint" \
+  "tunnel" \
+  "deploy:dev" \
+  "install:dev" \
+  "logs" \
+  "uninstall:dev" \
+  "deploy:prod" \
+  "install:prod" \
+  "switch:prod")
+[ -n "$choice" ] && mise run "$choice"
+'''
+
+# 1. Local Dev & Validation
+[tasks.setup]
+description = "0. Install gum, Node 24 (nvm), @forge/cli, and npm deps"
+run = """
+bash -lc '
+  command -v gum >/dev/null || brew install gum
+  source ~/.nvm/nvm.sh && nvm install 24 && nvm use 24
+  command -v forge >/dev/null || npm install -g @forge/cli
+  npm install
+'
+"""
+
+[tasks.lint]
+description = "1. Validate Forge manifest and source"
+run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge lint'"
+
+[tasks.tunnel]
+description = "2. Start Forge local hot-reload tunnel"
+run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge tunnel'"
+
+# 2. Development Workflow
+[tasks."deploy:dev"]
+description = "3. Deploy to Forge development environment"
+run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge deploy --non-interactive -e development'"
+
+[tasks."install:dev"]
+description = "4. Install development on Jira + Confluence"
+run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge install --non-interactive -s one-atlas-blfw.atlassian.net -p jira -e development && forge install --non-interactive -s one-atlas-blfw.atlassian.net -p confluence -e development'"
+
+[tasks.logs]
+description = "5. Tail recent Forge development logs"
+run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge logs -e development --since 15m'"
+
+[tasks."uninstall:dev"]
+description = "6. Uninstall development from Jira + Confluence"
+run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && (forge uninstall --non-interactive -s one-atlas-blfw.atlassian.net -p jira -e development || true) && (forge uninstall --non-interactive -s one-atlas-blfw.atlassian.net -p confluence -e development || true)'"
+
+# 3. Production Workflow (Judge-Facing)
+[tasks."deploy:prod"]
+description = "7. Deploy to Forge production environment"
+run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge deploy --non-interactive -e production'"
+
+[tasks."install:prod"]
+description = "8. Install production on Jira + Confluence"
+run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge install --non-interactive -s one-atlas-blfw.atlassian.net -p jira -e production && forge install --non-interactive -s one-atlas-blfw.atlassian.net -p confluence -e production'"
+
+[tasks."switch:prod"]
+description = "9. Switch one-atlas-blfw.atlassian.net from development to production"
+depends = ["uninstall:dev", "install:prod"]
