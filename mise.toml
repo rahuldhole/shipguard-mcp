@@ -1,20 +1,7 @@
 # Interactive Menu (ordered workflow)
 [tasks.menu]
-description = "Interactive ordered workflow menu (requires gum)"
-run = '''
-choice=$(gum choose \
-  "setup" \
-  "lint" \
-  "tunnel" \
-  "deploy:dev" \
-  "install:dev" \
-  "logs" \
-  "uninstall:dev" \
-  "deploy:prod" \
-  "install:prod" \
-  "switch:prod")
-[ -n "$choice" ] && mise run "$choice"
-'''
+description = "Interactive TUI control center (gum)"
+run = "./scripts/tui.sh"
 
 # 1. Local Dev & Validation
 [tasks.setup]
@@ -31,10 +18,6 @@ bash -lc '
 [tasks.lint]
 description = "1. Validate Forge manifest and source"
 run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge lint'"
-
-[tasks.tunnel]
-description = "2. Start Forge local hot-reload tunnel"
-run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge tunnel'"
 
 # 2. Development Workflow
 [tasks."deploy:dev"]
@@ -65,3 +48,8 @@ run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge install 
 [tasks."switch:prod"]
 description = "9. Switch one-atlas-blfw.atlassian.net from development to production"
 depends = ["uninstall:dev", "install:prod"]
+
+# Optional: Local Hot-Reload (only needed while actively editing code against development)
+[tasks.tunnel]
+description = "Optional: Hot-reload local code changes against development install"
+run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge tunnel'"
