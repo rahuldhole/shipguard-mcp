@@ -4,8 +4,16 @@
 
 # ShipGuard MCP
 
+<p align="center">
+  <img src="https://img.shields.io/badge/Codegeist-2026-0052CC?style=flat-square&logo=atlassian&logoColor=white" alt="Codegeist 2026" />
+  <img src="https://img.shields.io/badge/Atlassian-Forge-2684FF?style=flat-square&logo=atlassian&logoColor=white" alt="Atlassian Forge" />
+  <img src="https://img.shields.io/badge/Atlassian_MCP-rovo%3Amcp-36B37E?style=flat-square" alt="Atlassian MCP" />
+  <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
+</p>
+
 > **Codegeist 2026** — *Apps for Software Teams* + *Best app with Atlassian MCP (`rovo:mcp`)*  
-> **Theme:** Build with context. Ship with confidence.
+> **Theme:** Build with context. Ship with confidence.  
+> **1-Click Install (Production):** [Install ShipGuard MCP on Jira & Confluence](https://developer.atlassian.com/console/install/76536071-5559-4792-8d8b-16f01a509486?signature=AYABeMkj0WaAxaQs9xrRf5LanYwAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucB6GE9VyL1NnUKMUTmGEdFMwAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDE82%2FZRrb9mE2a1PuAIBEIA7p5vx7J5Fknf6TpXkyKIOq%2FGMie91DP4zaLwy3s%2FnXVzCYBI2R85Q9Dj7q3PG5vw1Gm1SGh%2BD8AZ4hzQAB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgFhm3GvV1NaMK1l9rBAeYfnAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQMd%2BBo7lLbQ1h2jSmvAgEQgDtgQvOA94Ayx%2B4OTx8ihGVadJ19MtrL500v5BY%2FjPc4iUkYuUo7vZ1r%2BGZVMxjkv8kK0S5a9nDB81%2BGXgAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAail73ujBx36HJG%2F0jJnJ%2FoAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAyR8rVv8tufROeEr1cCARCAO0hFWuI4Czqd48NPF8oAJvbYVRIbb8xl7dRP6kTUiwCG0HeX2O%2BRnFI851yEOF5qdPOgC%2Bon8pp40gubAgAAAAAMAAAQAAAAAAAAAAAAAAAAAB3opYzJHnWRl8u%2B3hKSAeP%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADImULlPvlRbE8D%2Fz0xswcXPvXTKc6VUgBP%2BCVtIIqB8fj1Jfr3TZGzSOoO1wj7go451CcM0Os%2Bfmm3xO93q6rxQ8bM%3D&product=jira&product=confluence)
 
 **ShipGuard MCP** is an Atlassian Forge app and Model Context Protocol (`rovo:mcp`) server that evaluates whether a Jira issue is safe to deploy by combining **Jira** blocker/security signals, **Confluence** rollback runbook verification, configurable **Forge KVS** policy gates, and a persistent pre-deploy audit trail.
 
