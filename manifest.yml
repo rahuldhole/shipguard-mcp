@@ -5,29 +5,106 @@ modules:
       resolver:
         function: resolver
       render: native
-      title: Global page
+      title: ShipGuard MCP
   jira:issuePanel:
     - key: jira-issue-panel
       resource: main-ui-kit/entry-2
       resolver:
         function: resolver-2
       render: native
-      title: Issue panel
+      title: ShipGuard Readiness
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  rovo:mcp:
+    - key: shipguard-mcp-server
+      name: ShipGuard MCP
+      tools:
+        - get-release-readiness
+        - check-security-blockers
+        - record-deploy-check
+  action:
+    - key: get-release-readiness
+      name: Get release readiness
+      function: mcp-get-readiness
+      actionVerb: GET
+      description: >-
+        Evaluates pre-deploy release readiness for a Jira issue by checking unresolved
+        blocking issues, security/CVE risks, open subtasks, assignee, and Confluence
+        rollback runbooks. Returns a 0-100 score and READY/CAUTION/BLOCKED verdict.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: Jira issue key to evaluate, such as SHIP-1.
+    - key: check-security-blockers
+      name: Check security blockers
+      function: mcp-check-blockers
+      actionVerb: GET
+      description: >-
+        Lists all unresolved dependency and security/CVE blockers linked to a Jira
+        release issue so an agent can decide if deployment must be halted.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: Jira issue key to inspect for blockers, such as SHIP-1.
+    - key: record-deploy-check
+      name: Record deploy check
+      function: mcp-record-check
+      actionVerb: CREATE
+      description: >-
+        Evaluates current readiness and writes a timestamped pre-deploy audit record
+        to Forge Storage for the given Jira issue.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: Jira issue key being verified before deployment.
+        decision:
+          title: Decision
+          type: string
+          required: false
+          description: Optional decision label such as READY, CAUTION, BLOCKED, or APPROVED.
+        notes:
+          title: Notes
+          type: string
+          required: false
+          description: Optional context or commit/PR reference for the audit trail.
   function:
     - key: resolver
       handler: jira-global-page.handler
     - key: resolver-2
       handler: jira-issue-panel.handler
+    - key: mcp-get-readiness
+      handler: mcp-actions.getReleaseReadiness
+    - key: mcp-check-blockers
+      handler: mcp-actions.checkSecurityBlockers
+    - key: mcp-record-check
+      handler: mcp-actions.recordDeployCheckAction
 resources:
   - key: main-ui-kit
     path: src/frontend/main-ui-kit
     entry:
       entry: jira-global-page.jsx
       entry-2: jira-issue-panel.jsx
+permissions:
+  scopes:
+    - read:jira-work
+    - read:confluence-content.summary
+    - search:confluence
+    - storage:app
 app:
   runtime:
     name: nodejs26.x
     memoryMB: 256
     architecture: arm64
   id: ari:cloud:ecosystem::app/76536071-5559-4792-8d8b-16f01a509486
+  rovo:
+    tag: shipgrd
+    description: Pre-deploy release and security readiness checks across Jira and Confluence.
+    keywords:
+      - mcp
+      - release
+      - security
