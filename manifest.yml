@@ -12,8 +12,8 @@ modules:
       resolver:
         function: resolver-2
       render: native
-      title: ShipGuard Readiness
-      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      title: ShipGuard MCP
+      icon: resource:icons;shipguard-icon.svg
   rovo:mcp:
     - key: shipguard-mcp-server
       name: ShipGuard MCP
@@ -21,6 +21,7 @@ modules:
         - get-release-readiness
         - check-security-blockers
         - record-deploy-check
+        - post-readiness-comment
   action:
     - key: get-release-readiness
       name: Get release readiness
@@ -72,6 +73,24 @@ modules:
           type: string
           required: false
           description: Optional context or commit/PR reference for the audit trail.
+    - key: post-readiness-comment
+      name: Post readiness comment
+      function: mcp-post-comment
+      actionVerb: CREATE
+      description: >-
+        Evaluates readiness and posts a formatted ShipGuard report comment onto the
+        Jira issue, recording the action in Forge Storage.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: Jira issue key to comment on, such as SHIP-1.
+        actor:
+          title: Actor
+          type: string
+          required: false
+          description: Optional agent or user name to attribute in the comment.
   function:
     - key: resolver
       handler: jira-global-page.handler
@@ -83,15 +102,20 @@ modules:
       handler: mcp-actions.checkSecurityBlockers
     - key: mcp-record-check
       handler: mcp-actions.recordDeployCheckAction
+    - key: mcp-post-comment
+      handler: mcp-actions.postReadinessCommentAction
 resources:
   - key: main-ui-kit
     path: src/frontend/main-ui-kit
     entry:
       entry: jira-global-page.jsx
       entry-2: jira-issue-panel.jsx
+  - key: icons
+    path: static/icons
 permissions:
   scopes:
     - read:jira-work
+    - write:jira-work
     - read:confluence-content.summary
     - search:confluence
     - storage:app

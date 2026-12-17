@@ -1,4 +1,8 @@
-import { evaluateIssueReadiness, recordDeployCheck } from './readiness-engine';
+import {
+  evaluateIssueReadiness,
+  postReadinessComment,
+  recordDeployCheck,
+} from './readiness-engine';
 
 /**
  * MCP Tool 1: Evaluate full pre-deploy readiness across Jira blockers & Confluence runbooks.
@@ -32,5 +36,15 @@ export async function recordDeployCheckAction(payload) {
     actor: payload?.actor || 'MCP Agent',
     decision: payload?.decision,
     notes: payload?.notes || 'Checked via ShipGuard MCP',
+  });
+}
+
+/**
+ * MCP Tool 4: Post a formatted ShipGuard readiness report comment onto the Jira issue.
+ */
+export async function postReadinessCommentAction(payload) {
+  return postReadinessComment({
+    issueKey: payload?.issueKey,
+    actor: payload?.actor || 'MCP Agent',
   });
 }

@@ -1,12 +1,18 @@
 import Resolver from '@forge/resolver';
-import { evaluateIssueReadiness } from './readiness-engine';
+import {
+  evaluateIssueReadiness,
+  getPolicyConfig,
+  savePolicyConfig,
+} from './readiness-engine';
 
 const resolver = new Resolver();
 
-resolver.define('getStatus', () => {
+resolver.define('getStatus', async () => {
+  const policy = await getPolicyConfig();
   return {
     app: 'ShipGuard MCP',
     status: 'ready',
+    policy,
     mcpTools: [
       {
         key: 'get-release-readiness',
@@ -23,6 +29,11 @@ resolver.define('getStatus', () => {
         name: 'Record Deploy Check',
         description: 'Persists a timestamped pre-deploy audit entry in Forge Storage.',
       },
+      {
+        key: 'post-readiness-comment',
+        name: 'Post Readiness Comment',
+        description: 'Posts a formatted readiness report comment onto the Jira issue.',
+      },
     ],
   };
 });
@@ -30,6 +41,14 @@ resolver.define('getStatus', () => {
 resolver.define('evaluateIssue', async (req) => {
   const issueKey = req?.payload?.issueKey;
   return evaluateIssueReadiness(issueKey);
+});
+
+resolver.define('getPolicy', async () => {
+  return getPolicyConfig();
+});
+
+resolver.define('savePolicy', async (req) => {
+  return savePolicyConfig(req?.payload || {});
 });
 
 export const handler = resolver.getDefinitions();

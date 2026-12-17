@@ -1,5 +1,9 @@
 import Resolver from '@forge/resolver';
-import { evaluateIssueReadiness, recordDeployCheck } from './readiness-engine';
+import {
+  evaluateIssueReadiness,
+  postReadinessComment,
+  recordDeployCheck,
+} from './readiness-engine';
 
 const resolver = new Resolver();
 
@@ -15,6 +19,14 @@ resolver.define('recordCheck', async (req) => {
     actor: 'Jira User',
     decision: req?.payload?.decision,
     notes: req?.payload?.notes || 'Recorded from Jira Issue Panel',
+  });
+});
+
+resolver.define('postComment', async (req) => {
+  const issueKey = req?.context?.extension?.issue?.key || req?.payload?.issueKey;
+  return postReadinessComment({
+    issueKey,
+    actor: 'Jira User',
   });
 });
 

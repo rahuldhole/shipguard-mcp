@@ -3,15 +3,67 @@ import { kvs } from '@forge/kvs';
 
 const SECURITY_PATTERN = /\b(cve|security|vuln|vulnerability|exploit|auth|secret|token)\b/i;
 
+export const DEFAULT_POLICY = {
+  requireRunbook: true,
+  hardBlockSecurity: true,
+  requireAssignee: true,
+  minReadyScore: 80,
+};
+
+/**
+ * Load configurable release policy settings from Forge KVS.
+ */
+export async function getPolicyConfig() {
+  const saved = await kvs.get('config:policy');
+  return {
+    ...DEFAULT_POLICY,
+    ...(saved || {}),
+    minReadyScore: Number(saved?.minReadyScore ?? DEFAULT_POLICY.minReadyScore),
+  };
+}
+
+/**
+ * Persist updated release policy settings to Forge KVS.
+ */
+export async function savePolicyConfig(updates) {
+  const current = await getPolicyConfig();
+  const parsedScore = Number(updates?.minReadyScore);
+  const minReadyScore = Number.isFinite(parsedScore)
+    ? Math.max(0, Math.min(100, Math.round(parsedScore)))
+    : current.minReadyScore;
+
+  const next = {
+    requireRunbook:
+      typeof updates?.requireRunbook === 'boolean'
+        ? updates.requireRunbook
+        : current.requireRunbook,
+    hardBlockSecurity:
+      typeof updates?.hardBlockSecurity === 'boolean'
+        ? updates.hardBlockSecurity
+        : current.hardBlockSecurity,
+    requireAssignee:
+      typeof updates?.requireAssignee === 'boolean'
+        ? updates.requireAssignee
+        : current.requireAssignee,
+    minReadyScore,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await kvs.set('config:policy', next);
+  return next;
+}
+
 /**
  * Evaluate pre-deploy release & security readiness for a Jira issue.
- * Combines Jira issue/blocker signals, Confluence runbook discovery, and Forge KVS audit history.
+ * Combines Jira issue/blocker signals, Confluence runbook discovery, configurable policy, and Forge KVS audit history.
  */
 export async function evaluateIssueReadiness(rawIssueKey) {
   const issueKey = String(rawIssueKey || '').trim().toUpperCase();
   if (!issueKey) {
     throw new Error('issueKey is required');
   }
+
+  const policy = await getPolicyConfig();
 
   // 1. Fetch Jira issue details as the invoking user
   const jiraRes = await api
@@ -79,9 +131,10 @@ export async function evaluateIssueReadiness(rawIssueKey) {
   // 4. Search Confluence for runbooks / rollback docs matching the issue context
   const runbooks = await searchConfluenceRunbooks(summary);
 
-  // 5. Deterministic scoring (starts at 100)
+  // 5. Deterministic scoring (starts at 100) using saved policy
   let score = 100;
   const gates = [];
+  const securityRiskCount = blockers.filter((b) => b.isSecurity).length;
 
   if (blockers.length === 0) {
     gates.push({
@@ -96,12 +149,11 @@ export async function evaluateIssueReadiness(rawIssueKey) {
       blockerPenalty += b.isSecurity ? 45 : 35;
     }
     score -= blockerPenalty;
-    const secCount = blockers.filter((b) => b.isSecurity).length;
     gates.push({
       id: 'blockers',
       label: 'Open blocking issues',
       passed: false,
-      detail: `${blockers.length} unresolved blocker(s)${secCount > 0 ? ` (${secCount} security/CVE)` : ''}: ${blockers.map((b) => b.key).join(', ')}.`,
+      detail: `${blockers.length} unresolved blocker(s)${securityRiskCount > 0 ? ` (${securityRiskCount} security/CVE)` : ''}: ${blockers.map((b) => b.key).join(', ')}.`,
     });
   }
 
@@ -130,13 +182,20 @@ export async function evaluateIssueReadiness(rawIssueKey) {
       passed: true,
       detail: `Assigned to ${assigneeName}.`,
     });
-  } else {
+  } else if (policy.requireAssignee) {
     score -= 10;
     gates.push({
       id: 'assignee',
       label: 'No release owner assigned',
       passed: false,
       detail: 'Assign an owner before deploying.',
+    });
+  } else {
+    gates.push({
+      id: 'assignee',
+      label: 'Release owner optional (policy)',
+      passed: true,
+      detail: 'Unassigned allowed by current policy.',
     });
   }
 
@@ -146,6 +205,13 @@ export async function evaluateIssueReadiness(rawIssueKey) {
       label: 'Confluence rollback/runbook verified',
       passed: true,
       detail: `Found ${runbooks.pages.length} runbook(s): ${runbooks.pages.map((p) => p.title).join(', ')}.`,
+    });
+  } else if (!policy.requireRunbook) {
+    gates.push({
+      id: 'runbook',
+      label: 'Confluence runbook optional (policy)',
+      passed: true,
+      detail: 'Runbook check disabled by current policy.',
     });
   } else if (runbooks.status === 'unavailable') {
     gates.push({
@@ -165,7 +231,12 @@ export async function evaluateIssueReadiness(rawIssueKey) {
   }
 
   score = Math.max(0, Math.min(100, score));
-  const verdict = score >= 80 ? 'READY' : score >= 50 ? 'CAUTION' : 'BLOCKED';
+  let verdict =
+    score >= policy.minReadyScore ? 'READY' : score >= 50 ? 'CAUTION' : 'BLOCKED';
+
+  if (policy.hardBlockSecurity && securityRiskCount > 0) {
+    verdict = 'BLOCKED';
+  }
 
   // 6. Load recent pre-deploy audit checks from Forge KVS
   const auditTrail = (await kvs.get(`audit:${issueKey}`)) || [];
@@ -179,9 +250,10 @@ export async function evaluateIssueReadiness(rawIssueKey) {
     assignee: assigneeName || 'Unassigned',
     score,
     verdict,
+    policy,
     gates,
     blockers,
-    securityRiskCount: blockers.filter((b) => b.isSecurity).length,
+    securityRiskCount,
     runbooks: runbooks.pages,
     auditTrail,
     evaluatedAt: new Date().toISOString(),
@@ -215,7 +287,6 @@ async function searchConfluenceRunbooks(issueSummary) {
       return { status: 'missing', pages: [], note: 'No runbook pages found.' };
     }
 
-    // Prioritize pages sharing keywords with the Jira issue summary
     const summaryWords = String(issueSummary || '')
       .toLowerCase()
       .split(/\W+/)
@@ -275,5 +346,95 @@ export async function recordDeployCheck({ issueKey, actor = 'Agent', decision, n
     recorded: entry,
     totalEntries: updated.length,
     auditTrail: updated,
+  };
+}
+
+/**
+ * Evaluate readiness and post a structured ADF summary comment onto the Jira issue,
+ * plus record the action in Forge KVS audit history.
+ */
+export async function postReadinessComment({ issueKey, actor = 'Jira User' }) {
+  const readiness = await evaluateIssueReadiness(issueKey);
+  const normalizedKey = readiness.issueKey;
+
+  const gateLines = readiness.gates.map((g) => ({
+    type: 'listItem',
+    content: [
+      {
+        type: 'paragraph',
+        content: [
+          {
+            type: 'text',
+            text: `[${g.passed ? 'PASS' : 'FAIL'}] ${g.label}: `,
+            marks: [{ type: 'strong' }],
+          },
+          { type: 'text', text: g.detail },
+        ],
+      },
+    ],
+  }));
+
+  const body = {
+    body: {
+      type: 'doc',
+      version: 1,
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: `ShipGuard MCP Readiness Report — ${readiness.verdict} (${readiness.score}/100)`,
+              marks: [{ type: 'strong' }],
+            },
+          ],
+        },
+        {
+          type: 'bulletList',
+          content: gateLines,
+        },
+        {
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: `Evaluated by ${actor} at ${readiness.evaluatedAt}`,
+            },
+          ],
+        },
+      ],
+    },
+  };
+
+  const commentRes = await api
+    .asUser()
+    .requestJira(route`/rest/api/3/issue/${normalizedKey}/comment`, {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+
+  if (!commentRes.ok) {
+    const errText = await commentRes.text();
+    throw new Error(`Failed to post comment on ${normalizedKey} (${commentRes.status}): ${errText}`);
+  }
+
+  const commentData = await commentRes.json();
+  const auditRes = await recordDeployCheck({
+    issueKey: normalizedKey,
+    actor,
+    decision: readiness.verdict,
+    notes: `Posted readiness comment #${commentData.id} (${readiness.score}/100)`,
+  });
+
+  return {
+    issueKey: normalizedKey,
+    commentId: commentData.id,
+    verdict: readiness.verdict,
+    score: readiness.score,
+    auditTrail: auditRes.auditTrail,
   };
 }

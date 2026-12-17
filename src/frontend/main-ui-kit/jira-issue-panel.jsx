@@ -24,6 +24,8 @@ const App = () => {
   const [readiness, setReadiness] = useState(null);
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
+  const [commenting, setCommenting] = useState(false);
+  const [commentBanner, setCommentBanner] = useState(null);
 
   const loadReadiness = async () => {
     try {
@@ -43,6 +45,7 @@ const App = () => {
     if (!readiness) return;
     try {
       setSaving(true);
+      setError(null);
       const res = await invoke('recordCheck', {
         decision: readiness.verdict,
         notes: `Score ${readiness.score}/100 recorded from Jira Issue Panel`,
@@ -55,6 +58,27 @@ const App = () => {
       setError(err?.message || 'Failed to record audit check');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handlePostComment = async () => {
+    if (!readiness) return;
+    try {
+      setCommenting(true);
+      setError(null);
+      setCommentBanner(null);
+      const res = await invoke('postComment');
+      setReadiness((prev) => ({
+        ...prev,
+        auditTrail: res.auditTrail,
+      }));
+      setCommentBanner(
+        `Posted ShipGuard report comment (#${res.commentId}) to ${res.issueKey}.`
+      );
+    } catch (err) {
+      setError(err?.message || 'Failed to post Jira comment');
+    } finally {
+      setCommenting(false);
     }
   };
 
@@ -79,8 +103,8 @@ const App = () => {
 
   return (
     <Stack space="space.200">
-      <Inline space="space.150" alignBlock="center" spread="space-between">
-        <Inline space="space.100" alignBlock="center">
+      <Stack space="space.100">
+        <Inline space="space.150" alignBlock="center">
           <Heading as="h3">ShipGuard MCP — Ship Confidence</Heading>
           <Lozenge appearance={verdictAppearance} isBold>
             {readiness.verdict} ({readiness.score}/100)
@@ -93,8 +117,17 @@ const App = () => {
           <Button appearance="primary" isDisabled={saving} onClick={handleRecordCheck}>
             {saving ? 'Recording...' : 'Record Pre-Deploy Check'}
           </Button>
+          <Button appearance="default" isDisabled={commenting} onClick={handlePostComment}>
+            {commenting ? 'Posting...' : 'Post Jira Comment'}
+          </Button>
         </Inline>
-      </Inline>
+      </Stack>
+
+      {commentBanner && (
+        <SectionMessage appearance="confirmation" title="Comment Posted">
+          <Text>{commentBanner}</Text>
+        </SectionMessage>
+      )}
 
       <Stack space="space.075">
         <Heading as="h4">Policy Gates</Heading>
