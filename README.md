@@ -20,6 +20,9 @@
 
 ## Usage
 
+> [!NOTE]
+> **First time using Jira apps?** Jira keeps issue panels collapsed by default—open any issue and click the **Apps** button directly below the issue title → **ShipGuard MCP** to expand the panel.
+
 1. **Install:** Click the **1-Click Install** link above and select your Jira + Confluence site.
 2. **Issue Panel:** Open any Jira issue → **Apps → ShipGuard MCP** to view the `0–100` Ship Confidence score, policy gates, unresolved blockers, Confluence runbooks, **Record Pre-Deploy Check**, and **Post Jira Comment**.
 3. **Global Page:** Open **Apps → ShipGuard MCP** to customize **Release Policy Settings** (persisted in Forge Storage) and evaluate any issue key.
