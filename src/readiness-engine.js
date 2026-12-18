@@ -1,51 +1,16 @@
 import api, { route } from '@forge/api';
 import { kvs } from '@forge/kvs';
+import {
+  DEFAULT_POLICY,
+  computeReadinessScore,
+  extractBlockers,
+  rankRunbookPages,
+  sanitizeShortText,
+} from './scoring-core.js';
 
-const SECURITY_PATTERN = /\b(cve|security|vuln|vulnerability|exploit|auth|secret|token)\b/i;
-const INWARD_BLOCKER_PATTERN = /\b(is blocked by|depends on|is depended on by|requires)\b/i;
-const OUTWARD_BLOCKER_PATTERN = /\b(is blocked by|depends on|requires)\b/i;
-const NEGATIVE_LINK_PATTERN = /\b(not|unblocks?)\b/i;
+export { DEFAULT_POLICY };
+
 const ISSUE_KEY_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,30}$/;
-const VERSION_TOKEN_PATTERN = /^v?\d+(\.\d+)*$/i;
-
-const RUNBOOK_STOP_WORDS = new Set([
-  'release',
-  'deploy',
-  'deployment',
-  'service',
-  'update',
-  'ship',
-  'prod',
-  'production',
-  'version',
-  'issue',
-  'task',
-  'epic',
-  'story',
-  'hotfix',
-  'patch',
-  'build',
-  'feature',
-]);
-
-export const DEFAULT_POLICY = {
-  requireRunbook: true,
-  hardBlockSecurity: true,
-  requireAssignee: true,
-  minReadyScore: 80,
-};
-
-/**
- * Trim, strip control characters, and bound short text values stored in KVS.
- */
-function sanitizeShortText(value, fallback = '', maxLen = 80) {
-  const cleaned = String(value ?? '')
-    .replace(/[\u0000-\u001F\u007F]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!cleaned) return fallback;
-  return cleaned.slice(0, maxLen);
-}
 
 /**
  * Extract https://<site>.atlassian.net origin from Jira REST `self` URLs.
@@ -83,21 +48,37 @@ function formatJiraError(issueKey, status, errText) {
 }
 
 /**
- * Check whether the invoking user holds global Jira ADMINISTER permission.
+ * Query Jira for whether the invoking user holds global ADMINISTER permission,
+ * distinguishing a verified response from a transient network/API failure.
  */
-export async function checkIsJiraAdmin() {
+export async function getAdminPermissionStatus() {
   try {
     const res = await api
       .asUser()
       .requestJira(route`/rest/api/3/mypermissions?permissions=ADMINISTER`, {
         headers: { Accept: 'application/json' },
       });
-    if (!res.ok) return false;
+    if (!res.ok) {
+      return { isAdmin: false, verified: false };
+    }
     const data = await res.json();
-    return Boolean(data?.permissions?.ADMINISTER?.havePermission);
+    return {
+      isAdmin: Boolean(data?.permissions?.ADMINISTER?.havePermission),
+      verified: true,
+    };
   } catch {
-    return false;
+    return { isAdmin: false, verified: false };
   }
+}
+
+/**
+ * Check whether the invoking user holds global Jira ADMINISTER permission for UI gating.
+ * Falls back to `true` on transient verification failures so the UI is not falsely locked out;
+ * server-side `savePolicyConfig` still enforces strict verification.
+ */
+export async function checkIsJiraAdmin() {
+  const status = await getAdminPermissionStatus();
+  return status.verified ? status.isAdmin : true;
 }
 
 /**
@@ -114,10 +95,14 @@ export async function getPolicyConfig() {
 
 /**
  * Persist updated release policy settings to Forge KVS (Jira Administrators only).
+ * Stores zero PII (only boolean toggles, score threshold, and timestamp).
  */
-export async function savePolicyConfig(updates, options = {}) {
-  const isAdmin = await checkIsJiraAdmin();
-  if (!isAdmin) {
+export async function savePolicyConfig(updates) {
+  const adminStatus = await getAdminPermissionStatus();
+  if (!adminStatus.verified) {
+    throw new Error('Unable to verify Jira Administrator permission right now. Please try again.');
+  }
+  if (!adminStatus.isAdmin) {
     throw new Error('Only Jira Administrators can modify global release policy settings.');
   }
 
@@ -144,7 +129,6 @@ export async function savePolicyConfig(updates, options = {}) {
         ? updates.requireAssignee
         : current.requireAssignee,
     minReadyScore,
-    updatedBy: sanitizeShortText(options?.actorId, 'admin', 80),
     updatedAt: new Date().toISOString(),
   };
 
@@ -223,176 +207,25 @@ export async function evaluateIssueReadiness(rawIssueKey) {
   const labels = Array.isArray(fields.labels) ? fields.labels : [];
   const assigneeName = fields.assignee?.displayName || null;
 
-  // 2. Inspect inward & outward issue links for open blockers (ignoring reverse "blocks" links)
-  const links = Array.isArray(fields.issuelinks) ? fields.issuelinks : [];
-  const blockers = [];
-  for (const link of links) {
-    const inwardLabel = link.type?.inward || '';
-    const outwardLabel = link.type?.outward || '';
-
-    const isInwardBlocker =
-      Boolean(link.inwardIssue) &&
-      INWARD_BLOCKER_PATTERN.test(inwardLabel) &&
-      !NEGATIVE_LINK_PATTERN.test(inwardLabel);
-    const isOutwardBlocker =
-      Boolean(link.outwardIssue) &&
-      OUTWARD_BLOCKER_PATTERN.test(outwardLabel) &&
-      !NEGATIVE_LINK_PATTERN.test(outwardLabel);
-
-    const target = isInwardBlocker
-      ? link.inwardIssue
-      : isOutwardBlocker
-      ? link.outwardIssue
-      : null;
-
-    if (!target) continue;
-
-    const targetCat = target.fields?.status?.statusCategory?.key || 'new';
-    const targetStatus = target.fields?.status?.name || 'Open';
-    const targetSummary = target.fields?.summary || target.key;
-    const isDone = targetCat === 'done';
-    const isSecurity = SECURITY_PATTERN.test(targetSummary);
-
-    if (!isDone) {
-      blockers.push({
-        key: target.key,
-        summary: targetSummary,
-        status: targetStatus,
-        isSecurity,
-        relation: isInwardBlocker ? inwardLabel || 'is blocked by' : outwardLabel || 'is blocked by',
-        browseUrl: `/browse/${target.key}`,
-        absoluteUrl: siteOrigin ? `${siteOrigin}/browse/${target.key}` : null,
-      });
-    }
-  }
-
-  // 3. Check incomplete subtasks
+  // 2. Inspect issue links for unresolved upstream blockers
+  const blockers = extractBlockers(fields.issuelinks, siteOrigin);
   const subtasks = Array.isArray(fields.subtasks) ? fields.subtasks : [];
-  const openSubtasks = subtasks.filter(
-    (st) => st.fields?.status?.statusCategory?.key !== 'done'
-  );
 
-  // 4. Search Confluence for runbooks & load Forge KVS audit trail concurrently
+  // 3. Search Confluence for runbooks & load Forge KVS audit trail concurrently
   const [runbooks, existingAudit] = await Promise.all([
     searchConfluenceRunbooks(summary, issueKey, labels, siteOrigin),
     kvs.get(`audit:${issueKey}`),
   ]);
   const auditTrail = Array.isArray(existingAudit) ? existingAudit : [];
 
-  // 5. Deterministic scoring (starts at 100) using saved policy
-  let score = 100;
-  const gates = [];
-  const securityRiskCount = blockers.filter((b) => b.isSecurity).length;
-
-  if (blockers.length === 0) {
-    gates.push({
-      id: 'blockers',
-      label: 'No open blocking issues',
-      passed: true,
-      detail: '0 unresolved blockers linked to this issue.',
-    });
-  } else {
-    let blockerPenalty = 0;
-    for (const b of blockers) {
-      blockerPenalty += b.isSecurity ? 45 : 35;
-    }
-    score -= blockerPenalty;
-    gates.push({
-      id: 'blockers',
-      label: 'Open blocking issues',
-      passed: false,
-      detail: `${blockers.length} unresolved blocker(s)${securityRiskCount > 0 ? ` (${securityRiskCount} security/CVE)` : ''}: ${blockers.map((b) => b.key).join(', ')}.`,
-    });
-  }
-
-  if (openSubtasks.length === 0) {
-    gates.push({
-      id: 'subtasks',
-      label: 'Subtasks complete',
-      passed: true,
-      detail: subtasks.length === 0 ? 'No subtasks required.' : `All ${subtasks.length} subtask(s) done.`,
-    });
-  } else {
-    const penalty = Math.min(20, openSubtasks.length * 10);
-    score -= penalty;
-    gates.push({
-      id: 'subtasks',
-      label: 'Open subtasks remaining',
-      passed: false,
-      detail: `${openSubtasks.length} of ${subtasks.length} subtask(s) not done.`,
-    });
-  }
-
-  if (assigneeName) {
-    gates.push({
-      id: 'assignee',
-      label: 'Release owner assigned',
-      passed: true,
-      detail: `Assigned to ${assigneeName}.`,
-    });
-  } else if (policy.requireAssignee) {
-    score -= 10;
-    gates.push({
-      id: 'assignee',
-      label: 'No release owner assigned',
-      passed: false,
-      detail: 'Assign an owner before deploying.',
-    });
-  } else {
-    gates.push({
-      id: 'assignee',
-      label: 'Release owner optional (policy)',
-      passed: true,
-      detail: 'Unassigned allowed by current policy.',
-    });
-  }
-
-  if (runbooks.status === 'found') {
-    gates.push({
-      id: 'runbook',
-      label: 'Confluence rollback/runbook verified',
-      passed: true,
-      detail: `Found ${runbooks.pages.length} matching runbook(s): ${runbooks.pages.map((p) => p.title).join(', ')}.`,
-    });
-  } else if (!policy.requireRunbook) {
-    gates.push({
-      id: 'runbook',
-      label: 'Confluence runbook optional (policy)',
-      passed: true,
-      detail: 'Runbook check disabled by current policy.',
-    });
-  } else if (runbooks.status === 'unavailable') {
-    gates.push({
-      id: 'runbook',
-      label: 'Confluence runbook check skipped',
-      passed: true,
-      detail: runbooks.note,
-    });
-  } else if (runbooks.status === 'unmatched') {
-    score -= 10;
-    gates.push({
-      id: 'runbook',
-      label: 'No matching release runbook',
-      passed: false,
-      detail: runbooks.note,
-    });
-  } else {
-    score -= 15;
-    gates.push({
-      id: 'runbook',
-      label: 'Missing Confluence rollback/runbook',
-      passed: false,
-      detail: 'No page matching "runbook" or "rollback" found in Confluence.',
-    });
-  }
-
-  score = Math.max(0, Math.min(100, score));
-  let verdict =
-    score >= policy.minReadyScore ? 'READY' : score >= 50 ? 'CAUTION' : 'BLOCKED';
-
-  if (policy.hardBlockSecurity && securityRiskCount > 0) {
-    verdict = 'BLOCKED';
-  }
+  // 4. Deterministic scoring using pure scoring-core engine
+  const { score, verdict, gates, securityRiskCount } = computeReadinessScore({
+    blockers,
+    subtasks,
+    assigneeName,
+    runbooks,
+    policy,
+  });
 
   return {
     issueKey,
@@ -438,74 +271,7 @@ async function searchConfluenceRunbooks(issueSummary, issueKey, labels = [], sit
 
     const data = await res.json();
     const results = Array.isArray(data.results) ? data.results : [];
-    if (results.length === 0) {
-      return {
-        status: 'missing',
-        pages: [],
-        totalSiteRunbooks: 0,
-        note: 'No runbook pages found.',
-      };
-    }
-
-    const rawTokens = `${issueSummary || ''} ${Array.isArray(labels) ? labels.join(' ') : ''}`
-      .toLowerCase()
-      .split(/\W+/)
-      .filter(
-        (w) =>
-          w.length >= 3 &&
-          !RUNBOOK_STOP_WORDS.has(w) &&
-          !VERSION_TOKEN_PATTERN.test(w)
-      );
-    const summaryWords = Array.from(new Set(rawTokens));
-
-    const projectPrefix = String(issueKey || '').split('-')[0].toLowerCase();
-    const hasProjectSignal =
-      projectPrefix.length >= 3 && !RUNBOOK_STOP_WORDS.has(projectPrefix);
-
-    const pages = results.map((page) => {
-      const titleLower = (page.title || '').toLowerCase();
-      const webui = page._links?.webui || '';
-      const matchedTerms = summaryWords.filter((w) => titleLower.includes(w));
-      const projectMatch =
-        hasProjectSignal &&
-        (titleLower.includes(projectPrefix) ||
-          webui.toLowerCase().includes(`/spaces/${projectPrefix}/`));
-
-      return {
-        id: page.id,
-        title: page.title,
-        webUrl: webui ? `/wiki${webui}` : null,
-        absoluteUrl: siteOrigin && webui ? `${siteOrigin}/wiki${webui}` : null,
-        relevance: matchedTerms.length + (projectMatch ? 1 : 0),
-      };
-    });
-
-    pages.sort((a, b) => b.relevance - a.relevance);
-
-    if (summaryWords.length > 0) {
-      const matchedPages = pages.filter((p) => p.relevance > 0);
-      if (matchedPages.length > 0) {
-        return {
-          status: 'found',
-          pages: matchedPages.slice(0, 5),
-          totalSiteRunbooks: pages.length,
-          note: 'OK',
-        };
-      }
-      return {
-        status: 'unmatched',
-        pages: pages.slice(0, 3),
-        totalSiteRunbooks: pages.length,
-        note: `No runbook matching "${summaryWords.join(', ')}" (${pages.length} unrelated runbook(s) exist in Confluence).`,
-      };
-    }
-
-    return {
-      status: 'found',
-      pages: pages.slice(0, 5),
-      totalSiteRunbooks: pages.length,
-      note: 'OK',
-    };
+    return rankRunbookPages(results, { issueSummary, issueKey, labels, siteOrigin });
   } catch (err) {
     return {
       status: 'unavailable',
@@ -517,9 +283,9 @@ async function searchConfluenceRunbooks(issueSummary, issueKey, labels = [], sit
 }
 
 /**
- * Persist a sanitized pre-deploy audit entry for a previously evaluated readiness object.
+ * Persist a sanitized zero-PII pre-deploy audit entry for a previously evaluated readiness object.
  */
-async function persistAuditEntry(readiness, { actor = 'Agent', accountId = null, decision, notes = '' }) {
+async function persistAuditEntry(readiness, { actor = 'Agent', decision, notes = '' }) {
   const cleanActor = sanitizeShortText(actor, 'Agent', 60);
   const cleanDecision = sanitizeShortText(
     decision || readiness.verdict,
@@ -531,7 +297,6 @@ async function persistAuditEntry(readiness, { actor = 'Agent', accountId = null,
   const entry = {
     timestamp: new Date().toISOString(),
     actor: cleanActor,
-    accountId: accountId ? sanitizeShortText(accountId, '', 80) : null,
     decision: cleanDecision,
     score: readiness.score,
     verdict: readiness.verdict,
@@ -557,12 +322,11 @@ async function persistAuditEntry(readiness, { actor = 'Agent', accountId = null,
 export async function recordDeployCheck({
   issueKey,
   actor = 'Agent',
-  accountId = null,
   decision,
   notes = '',
 }) {
   const readiness = await evaluateIssueReadiness(issueKey);
-  return persistAuditEntry(readiness, { actor, accountId, decision, notes });
+  return persistAuditEntry(readiness, { actor, decision, notes });
 }
 
 /**
@@ -572,7 +336,6 @@ export async function recordDeployCheck({
 export async function postReadinessComment({
   issueKey,
   actor = 'Jira User',
-  accountId = null,
 }) {
   const readiness = await evaluateIssueReadiness(issueKey);
   const normalizedKey = readiness.issueKey;
@@ -689,7 +452,6 @@ export async function postReadinessComment({
   const commentData = await commentRes.json();
   const auditRes = await persistAuditEntry(readiness, {
     actor: cleanActor,
-    accountId,
     decision: readiness.verdict,
     notes: `Posted readiness comment #${commentData.id} (${readiness.score}/100)`,
   });

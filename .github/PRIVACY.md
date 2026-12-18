@@ -13,7 +13,7 @@ Using Atlassian's `asUser()` permission model, ShipGuard MCP accesses only the s
 
 ## 3. Data Stored
 ShipGuard MCP stores only the following inside tenant-isolated **Forge Key-Value Storage (`storage:app`)**:
-- **Pre-Deploy Audit Trail (`audit:<ISSUE-KEY>`):** Timestamp, actor label, verdict, score, and short notes (up to 20 most recent entries per issue).
+- **Pre-Deploy Audit Trail (`audit:<ISSUE-KEY>`):** Timestamp, actor label, decision, verdict, score, and short notes (up to 20 most recent entries per issue).
 - **Release Policy Settings (`config:policy`):** Boolean toggles and minimum readiness score threshold.
 
 ## 4. Data Retention & Deletion

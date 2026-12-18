@@ -53,8 +53,7 @@ resolver.define('evaluateIssue', async (req) => {
 });
 
 resolver.define('savePolicy', async (req) => {
-  const actorId = req?.context?.accountId || null;
-  return savePolicyConfig(req?.payload || {}, { actorId });
+  return savePolicyConfig(req?.payload || {});
 });
 
 export const handler = resolver.getDefinitions();

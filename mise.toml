@@ -19,6 +19,10 @@ bash -lc '
 description = "1. Validate Forge manifest and source"
 run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge lint'"
 
+[tasks.test]
+description = "1b. Run deterministic scoring unit tests"
+run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && npm test'"
+
 # 2. Development Workflow
 [tasks."deploy:dev"]
 description = "2. Deploy to Forge development environment"

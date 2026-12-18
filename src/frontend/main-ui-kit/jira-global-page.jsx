@@ -127,7 +127,8 @@ const App = () => {
     }
   };
 
-  const isAdmin = statusData ? statusData.isAdmin !== false : true;
+  const policyControlsDisabled = !statusData || statusData.isAdmin === false;
+  const showNonAdminNotice = Boolean(statusData && statusData.isAdmin === false);
   const sampleIssues = Array.isArray(statusData?.sampleIssues) ? statusData.sampleIssues : [];
 
   return (
@@ -166,7 +167,7 @@ const App = () => {
             <Toggle
               id="toggle-runbook"
               isChecked={policy.requireRunbook}
-              isDisabled={!isAdmin}
+              isDisabled={policyControlsDisabled}
               onChange={() =>
                 updatePolicyField((p) => ({ ...p, requireRunbook: !p.requireRunbook }))
               }
@@ -179,7 +180,7 @@ const App = () => {
             <Toggle
               id="toggle-security"
               isChecked={policy.hardBlockSecurity}
-              isDisabled={!isAdmin}
+              isDisabled={policyControlsDisabled}
               onChange={() =>
                 updatePolicyField((p) => ({ ...p, hardBlockSecurity: !p.hardBlockSecurity }))
               }
@@ -192,7 +193,7 @@ const App = () => {
             <Toggle
               id="toggle-assignee"
               isChecked={policy.requireAssignee}
-              isDisabled={!isAdmin}
+              isDisabled={policyControlsDisabled}
               onChange={() =>
                 updatePolicyField((p) => ({ ...p, requireAssignee: !p.requireAssignee }))
               }
@@ -206,7 +207,7 @@ const App = () => {
             <Inline space="space.100" alignBlock="center">
               <Textfield
                 id="min-score-input"
-                isDisabled={!isAdmin}
+                isDisabled={policyControlsDisabled}
                 value={policy.minReadyScore}
                 onChange={(e) =>
                   updatePolicyField((p) => ({ ...p, minReadyScore: e.target.value }))
@@ -214,13 +215,13 @@ const App = () => {
               />
               <Button
                 appearance="primary"
-                isDisabled={!isAdmin || savingPolicy}
+                isDisabled={policyControlsDisabled || savingPolicy}
                 onClick={handleSavePolicy}
               >
                 {savingPolicy ? 'Saving...' : 'Save Policy'}
               </Button>
             </Inline>
-            {!isAdmin && (
+            {showNonAdminNotice && (
               <Text>Jira Administrator permission is required to modify global policy settings.</Text>
             )}
           </Stack>
@@ -276,12 +277,12 @@ const App = () => {
       {result && (
         <Stack space="space.150">
           <Inline space="space.100" alignBlock="center">
-            <Heading as="h4">
+            <Text>
               <Link href={`/browse/${result.issueKey}`} openNewTab>
                 {result.issueKey}
               </Link>
-              : {result.summary}
-            </Heading>
+            </Text>
+            <Heading as="h4">{result.summary}</Heading>
             <Lozenge appearance={VERDICT_APPEARANCE[result.verdict] || 'default'} isBold>
               {result.verdict} ({result.score}/100)
             </Lozenge>

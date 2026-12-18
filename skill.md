@@ -14,7 +14,7 @@ Use **ShipGuard MCP** before merging or deploying any service tracked in Jira. I
    - **When to use:** When `verdict` is `BLOCKED` or `CAUTION`, inspect which security/CVE or dependency issues are blocking the release.
 
 3. **`record-deploy-check`**
-   - **Input:** `{ "issueKey": "SHIP-1", "decision": "BLOCKED", "notes": "Halted deploy due to SHIP-2" }`
+   - **Input:** `{ "issueKey": "SHIP-1", "decision": "BLOCKED", "notes": "Halted deploy due to SHIP-2", "actor": "Cursor Agent" }`
    - **When to use:** After evaluating readiness, persist a timestamped audit entry to Forge Storage so teammates see the agent's pre-deploy check inside the Jira issue panel.
 
 4. **`post-readiness-comment`**
