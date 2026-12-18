@@ -21,32 +21,32 @@ run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge lint'"
 
 # 2. Development Workflow
 [tasks."deploy:dev"]
-description = "3. Deploy to Forge development environment"
+description = "2. Deploy to Forge development environment"
 run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge deploy --non-interactive -e development'"
 
 [tasks."install:dev"]
-description = "4. Install development on Jira + Confluence"
-run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge install --non-interactive -s one-atlas-blfw.atlassian.net -p jira -e development && forge install --non-interactive -s one-atlas-blfw.atlassian.net -p confluence -e development'"
+description = "3. Install or upgrade development on Jira + Confluence"
+run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && (forge install --non-interactive --upgrade -s one-atlas-blfw.atlassian.net -p jira -e development || forge install --non-interactive -s one-atlas-blfw.atlassian.net -p jira -e development) && (forge install --non-interactive --upgrade -s one-atlas-blfw.atlassian.net -p confluence -e development || forge install --non-interactive -s one-atlas-blfw.atlassian.net -p confluence -e development)'"
 
 [tasks.logs]
-description = "5. Tail recent Forge development logs"
+description = "4. Tail recent Forge development logs"
 run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge logs -e development --since 15m'"
 
 [tasks."uninstall:dev"]
-description = "6. Uninstall development from Jira + Confluence"
+description = "5. Uninstall development from Jira + Confluence"
 run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && (forge uninstall --non-interactive -s one-atlas-blfw.atlassian.net -p jira -e development || true) && (forge uninstall --non-interactive -s one-atlas-blfw.atlassian.net -p confluence -e development || true)'"
 
 # 3. Production Workflow (Judge-Facing)
 [tasks."deploy:prod"]
-description = "7. Deploy to Forge production environment"
+description = "6. Deploy to Forge production environment"
 run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge deploy --non-interactive -e production'"
 
 [tasks."install:prod"]
-description = "8. Install production on Jira + Confluence"
-run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && forge install --non-interactive -s one-atlas-blfw.atlassian.net -p jira -e production && forge install --non-interactive -s one-atlas-blfw.atlassian.net -p confluence -e production'"
+description = "7. Install or upgrade production on Jira + Confluence"
+run = "bash -lc 'source ~/.nvm/nvm.sh && nvm use 24 >/dev/null && (forge install --non-interactive --upgrade -s one-atlas-blfw.atlassian.net -p jira -e production || forge install --non-interactive -s one-atlas-blfw.atlassian.net -p jira -e production) && (forge install --non-interactive --upgrade -s one-atlas-blfw.atlassian.net -p confluence -e production || forge install --non-interactive -s one-atlas-blfw.atlassian.net -p confluence -e production)'"
 
 [tasks."switch:prod"]
-description = "9. Switch one-atlas-blfw.atlassian.net from development to production"
+description = "8. Switch one-atlas-blfw.atlassian.net from development to production"
 depends = ["uninstall:dev", "install:prod"]
 
 # Optional: Local Hot-Reload (only needed while actively editing code against development)

@@ -1,18 +1,27 @@
 import Resolver from '@forge/resolver';
 import {
+  checkIsJiraAdmin,
   evaluateIssueReadiness,
   getPolicyConfig,
+  getRecentSampleIssues,
   savePolicyConfig,
 } from './readiness-engine';
 
 const resolver = new Resolver();
 
 resolver.define('getStatus', async () => {
-  const policy = await getPolicyConfig();
+  const [policy, sampleIssues, isAdmin] = await Promise.all([
+    getPolicyConfig(),
+    getRecentSampleIssues(5),
+    checkIsJiraAdmin(),
+  ]);
+
   return {
     app: 'ShipGuard MCP',
     status: 'ready',
     policy,
+    sampleIssues,
+    isAdmin,
     mcpTools: [
       {
         key: 'get-release-readiness',
@@ -43,12 +52,9 @@ resolver.define('evaluateIssue', async (req) => {
   return evaluateIssueReadiness(issueKey);
 });
 
-resolver.define('getPolicy', async () => {
-  return getPolicyConfig();
-});
-
 resolver.define('savePolicy', async (req) => {
-  return savePolicyConfig(req?.payload || {});
+  const actorId = req?.context?.accountId || null;
+  return savePolicyConfig(req?.payload || {}, { actorId });
 });
 
 export const handler = resolver.getDefinitions();

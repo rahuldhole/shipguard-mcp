@@ -4,6 +4,10 @@ import {
   recordDeployCheck,
 } from './readiness-engine';
 
+function extractAccountId(context) {
+  return context?.principal?.accountId || context?.accountId || null;
+}
+
 /**
  * MCP Tool 1: Evaluate full pre-deploy readiness across Jira blockers & Confluence runbooks.
  */
@@ -30,10 +34,11 @@ export async function checkSecurityBlockers(payload) {
 /**
  * MCP Tool 3: Persist a pre-deploy verification audit entry to Forge Storage.
  */
-export async function recordDeployCheckAction(payload) {
+export async function recordDeployCheckAction(payload, context) {
   return recordDeployCheck({
     issueKey: payload?.issueKey,
     actor: payload?.actor || 'MCP Agent',
+    accountId: extractAccountId(context),
     decision: payload?.decision,
     notes: payload?.notes || 'Checked via ShipGuard MCP',
   });
@@ -42,9 +47,10 @@ export async function recordDeployCheckAction(payload) {
 /**
  * MCP Tool 4: Post a formatted ShipGuard readiness report comment onto the Jira issue.
  */
-export async function postReadinessCommentAction(payload) {
+export async function postReadinessCommentAction(payload, context) {
   return postReadinessComment({
     issueKey: payload?.issueKey,
     actor: payload?.actor || 'MCP Agent',
+    accountId: extractAccountId(context),
   });
 }

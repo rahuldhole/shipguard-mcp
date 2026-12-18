@@ -6,8 +6,10 @@ import ForgeReconciler, {
   Heading,
   Inline,
   Label,
+  Link,
   Lozenge,
   SectionMessage,
+  Spinner,
   Stack,
   Strong,
   Text,
@@ -24,7 +26,7 @@ const VERDICT_APPEARANCE = {
 
 const App = () => {
   const [statusData, setStatusData] = useState(null);
-  const [issueKey, setIssueKey] = useState('SHIP-1');
+  const [issueKey, setIssueKey] = useState('');
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -50,15 +52,22 @@ const App = () => {
             minReadyScore: String(data.policy.minReadyScore ?? 80),
           });
         }
+        const samples = Array.isArray(data?.sampleIssues) ? data.sampleIssues : [];
+        if (samples.length > 0) {
+          const preferred = samples.find((s) => s.key === 'SHIP-1') || samples[0];
+          setIssueKey((prev) => prev || preferred.key);
+        }
       })
-      .catch((e) => setError(e?.message));
+      .catch((e) => setError(e?.message || 'Failed to load ShipGuard status'));
   }, []);
 
-  const handleEvaluate = async () => {
+  const runEvaluation = async (keyToEvaluate) => {
+    const trimmed = String(keyToEvaluate || '').trim();
+    if (!trimmed) return;
     try {
       setLoading(true);
       setError(null);
-      const res = await invoke('evaluateIssue', { issueKey });
+      const res = await invoke('evaluateIssue', { issueKey: trimmed });
       setResult(res);
     } catch (err) {
       setError(err?.message || 'Evaluation failed');
@@ -67,7 +76,33 @@ const App = () => {
     }
   };
 
+  const handleEvaluate = () => runEvaluation(issueKey);
+
+  const handleQuickSelect = (selectedKey) => {
+    setIssueKey(selectedKey);
+    runEvaluation(selectedKey);
+  };
+
+  const updatePolicyField = (updater) => {
+    setPolicySaved(false);
+    setError(null);
+    setPolicy(updater);
+  };
+
   const handleSavePolicy = async () => {
+    const rawScore = String(policy.minReadyScore ?? '').trim();
+    const numericScore = Number(rawScore);
+    if (
+      rawScore === '' ||
+      !Number.isFinite(numericScore) ||
+      numericScore < 0 ||
+      numericScore > 100
+    ) {
+      setPolicySaved(false);
+      setError('Minimum READY Score must be a number between 0 and 100.');
+      return;
+    }
+
     try {
       setSavingPolicy(true);
       setPolicySaved(false);
@@ -76,7 +111,7 @@ const App = () => {
         requireRunbook: policy.requireRunbook,
         hardBlockSecurity: policy.hardBlockSecurity,
         requireAssignee: policy.requireAssignee,
-        minReadyScore: Number(policy.minReadyScore),
+        minReadyScore: Math.round(numericScore),
       });
       setPolicy({
         requireRunbook: saved.requireRunbook,
@@ -92,6 +127,9 @@ const App = () => {
     }
   };
 
+  const isAdmin = statusData ? statusData.isAdmin !== false : true;
+  const sampleIssues = Array.isArray(statusData?.sampleIssues) ? statusData.sampleIssues : [];
+
   return (
     <Stack space="space.300">
       <Stack space="space.100">
@@ -102,7 +140,12 @@ const App = () => {
         </Text>
       </Stack>
 
-      {statusData && (
+      {!statusData ? (
+        <Inline space="space.100" alignBlock="center">
+          <Spinner size="small" />
+          <Text>Loading ShipGuard configuration and recent issues...</Text>
+        </Inline>
+      ) : (
         <Stack space="space.100">
           <Heading as="h3">Exposed MCP Tools</Heading>
           {statusData.mcpTools.map((tool) => (
@@ -123,46 +166,63 @@ const App = () => {
             <Toggle
               id="toggle-runbook"
               isChecked={policy.requireRunbook}
+              isDisabled={!isAdmin}
               onChange={() =>
-                setPolicy((p) => ({ ...p, requireRunbook: !p.requireRunbook }))
+                updatePolicyField((p) => ({ ...p, requireRunbook: !p.requireRunbook }))
               }
             />
-            <Label labelFor="toggle-runbook">Require Confluence Rollback Runbook (-15 pts if missing)</Label>
+            <Label labelFor="toggle-runbook">
+              Require Confluence Rollback Runbook (-15 pts if missing, -10 pts if unmatched)
+            </Label>
           </Inline>
           <Inline space="space.100" alignBlock="center">
             <Toggle
               id="toggle-security"
               isChecked={policy.hardBlockSecurity}
+              isDisabled={!isAdmin}
               onChange={() =>
-                setPolicy((p) => ({ ...p, hardBlockSecurity: !p.hardBlockSecurity }))
+                updatePolicyField((p) => ({ ...p, hardBlockSecurity: !p.hardBlockSecurity }))
               }
             />
-            <Label labelFor="toggle-security">Hard-Block Release on Unresolved Security/CVE Blockers</Label>
+            <Label labelFor="toggle-security">
+              Hard-Block Release on Unresolved Security/CVE Blockers
+            </Label>
           </Inline>
           <Inline space="space.100" alignBlock="center">
             <Toggle
               id="toggle-assignee"
               isChecked={policy.requireAssignee}
+              isDisabled={!isAdmin}
               onChange={() =>
-                setPolicy((p) => ({ ...p, requireAssignee: !p.requireAssignee }))
+                updatePolicyField((p) => ({ ...p, requireAssignee: !p.requireAssignee }))
               }
             />
-            <Label labelFor="toggle-assignee">Require Release Owner Assignee (-10 pts if unassigned)</Label>
+            <Label labelFor="toggle-assignee">
+              Require Release Owner Assignee (-10 pts if unassigned)
+            </Label>
           </Inline>
           <Stack space="space.050">
             <Label labelFor="min-score-input">Minimum READY Score (0–100)</Label>
             <Inline space="space.100" alignBlock="center">
               <Textfield
                 id="min-score-input"
+                isDisabled={!isAdmin}
                 value={policy.minReadyScore}
                 onChange={(e) =>
-                  setPolicy((p) => ({ ...p, minReadyScore: e.target.value }))
+                  updatePolicyField((p) => ({ ...p, minReadyScore: e.target.value }))
                 }
               />
-              <Button appearance="primary" isDisabled={savingPolicy} onClick={handleSavePolicy}>
+              <Button
+                appearance="primary"
+                isDisabled={!isAdmin || savingPolicy}
+                onClick={handleSavePolicy}
+              >
                 {savingPolicy ? 'Saving...' : 'Save Policy'}
               </Button>
             </Inline>
+            {!isAdmin && (
+              <Text>Jira Administrator permission is required to modify global policy settings.</Text>
+            )}
           </Stack>
           {policySaved && (
             <SectionMessage appearance="confirmation" title="Policy Saved">
@@ -180,12 +240,31 @@ const App = () => {
             id="issue-key-input"
             value={issueKey}
             onChange={(e) => setIssueKey(e.target.value)}
-            placeholder="e.g. SHIP-1"
+            placeholder="e.g. PROJ-1"
           />
-          <Button appearance="primary" isDisabled={loading} onClick={handleEvaluate}>
+          <Button
+            appearance="primary"
+            isDisabled={loading || !issueKey.trim()}
+            onClick={handleEvaluate}
+          >
             {loading ? 'Checking...' : 'Evaluate Issue'}
           </Button>
         </Inline>
+        {sampleIssues.length > 0 && (
+          <Inline space="space.075" alignBlock="center">
+            <Text>Quick pick:</Text>
+            {sampleIssues.map((item) => (
+              <Button
+                key={item.key}
+                appearance="subtle"
+                isDisabled={loading}
+                onClick={() => handleQuickSelect(item.key)}
+              >
+                {item.key}
+              </Button>
+            ))}
+          </Inline>
+        )}
       </Stack>
 
       {error && (
@@ -195,20 +274,71 @@ const App = () => {
       )}
 
       {result && (
-        <Stack space="space.100">
+        <Stack space="space.150">
           <Inline space="space.100" alignBlock="center">
             <Heading as="h4">
-              {result.issueKey}: {result.summary}
+              <Link href={`/browse/${result.issueKey}`} openNewTab>
+                {result.issueKey}
+              </Link>
+              : {result.summary}
             </Heading>
             <Lozenge appearance={VERDICT_APPEARANCE[result.verdict] || 'default'} isBold>
               {result.verdict} ({result.score}/100)
             </Lozenge>
           </Inline>
-          {result.gates.map((g) => (
-            <Text key={g.id}>
-              [{g.passed ? 'PASS' : 'FAIL'}] <Strong>{g.label}:</Strong> {g.detail}
-            </Text>
-          ))}
+
+          <Stack space="space.075">
+            {result.gates.map((g) => (
+              <Inline key={g.id} space="space.100" alignBlock="center">
+                <Lozenge appearance={g.passed ? 'success' : 'removed'}>
+                  {g.passed ? 'PASS' : 'FAIL'}
+                </Lozenge>
+                <Text>
+                  <Strong>{g.label}:</Strong> {g.detail}
+                </Text>
+              </Inline>
+            ))}
+          </Stack>
+
+          {result.blockers.length > 0 && (
+            <SectionMessage appearance="warning" title="Unresolved Blockers">
+              <Stack space="space.075">
+                {result.blockers.map((b) => (
+                  <Inline key={b.key} space="space.100" alignBlock="center">
+                    <Text>
+                      <Link href={b.browseUrl || `/browse/${b.key}`} openNewTab>
+                        {b.key}
+                      </Link>{' '}
+                      ({b.status}) — {b.summary}
+                    </Text>
+                    {b.isSecurity && <Lozenge appearance="removed">SECURITY / CVE</Lozenge>}
+                  </Inline>
+                ))}
+              </Stack>
+            </SectionMessage>
+          )}
+
+          {result.runbooks.length > 0 && (
+            <Stack space="space.050">
+              <Heading as="h4">Confluence Runbooks</Heading>
+              {result.runbooks.map((rb) => (
+                <Inline key={rb.id} space="space.100" alignBlock="center">
+                  <Badge appearance={rb.relevance > 0 ? 'added' : 'default'}>
+                    {rb.relevance > 0 ? 'MATCH' : 'SITE DOC'}
+                  </Badge>
+                  {rb.webUrl ? (
+                    <Text>
+                      <Link href={rb.webUrl} openNewTab>
+                        {rb.title}
+                      </Link>
+                    </Text>
+                  ) : (
+                    <Text>{rb.title}</Text>
+                  )}
+                </Inline>
+              ))}
+            </Stack>
+          )}
         </Stack>
       )}
     </Stack>

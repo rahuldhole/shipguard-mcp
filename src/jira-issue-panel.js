@@ -14,9 +14,11 @@ resolver.define('getReadiness', async (req) => {
 
 resolver.define('recordCheck', async (req) => {
   const issueKey = req?.context?.extension?.issue?.key || req?.payload?.issueKey;
+  const accountId = req?.context?.accountId || null;
   return recordDeployCheck({
     issueKey,
     actor: 'Jira User',
+    accountId,
     decision: req?.payload?.decision,
     notes: req?.payload?.notes || 'Recorded from Jira Issue Panel',
   });
@@ -24,9 +26,11 @@ resolver.define('recordCheck', async (req) => {
 
 resolver.define('postComment', async (req) => {
   const issueKey = req?.context?.extension?.issue?.key || req?.payload?.issueKey;
+  const accountId = req?.context?.accountId || null;
   return postReadinessComment({
     issueKey,
     actor: 'Jira User',
+    accountId,
   });
 });
 

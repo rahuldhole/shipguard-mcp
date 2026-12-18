@@ -73,6 +73,11 @@ modules:
           type: string
           required: false
           description: Optional context or commit/PR reference for the audit trail.
+        actor:
+          title: Actor
+          type: string
+          required: false
+          description: Optional agent or user name to attribute in the audit trail.
     - key: post-readiness-comment
       name: Post readiness comment
       function: mcp-post-comment

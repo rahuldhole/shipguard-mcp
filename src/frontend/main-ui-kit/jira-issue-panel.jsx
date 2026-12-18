@@ -5,6 +5,7 @@ import ForgeReconciler, {
   Button,
   Heading,
   Inline,
+  Link,
   Lozenge,
   SectionMessage,
   Spinner,
@@ -20,20 +21,32 @@ const VERDICT_APPEARANCE = {
   BLOCKED: 'removed',
 };
 
+function formatTimestamp(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
 const App = () => {
   const [readiness, setReadiness] = useState(null);
   const [error, setError] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [commenting, setCommenting] = useState(false);
-  const [commentBanner, setCommentBanner] = useState(null);
+  const [banner, setBanner] = useState(null);
 
   const loadReadiness = async () => {
     try {
+      setRefreshing(true);
       setError(null);
+      setBanner(null);
       const data = await invoke('getReadiness');
       setReadiness(data);
     } catch (err) {
       setError(err?.message || 'Failed to evaluate readiness');
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -46,6 +59,7 @@ const App = () => {
     try {
       setSaving(true);
       setError(null);
+      setBanner(null);
       const res = await invoke('recordCheck', {
         decision: readiness.verdict,
         notes: `Score ${readiness.score}/100 recorded from Jira Issue Panel`,
@@ -54,6 +68,11 @@ const App = () => {
         ...prev,
         auditTrail: res.auditTrail,
       }));
+      setBanner({
+        appearance: 'confirmation',
+        title: 'Pre-Deploy Check Recorded',
+        text: `Saved ${res.recorded.decision} (${res.recorded.score}/100) to Forge Storage audit trail.`,
+      });
     } catch (err) {
       setError(err?.message || 'Failed to record audit check');
     } finally {
@@ -66,15 +85,17 @@ const App = () => {
     try {
       setCommenting(true);
       setError(null);
-      setCommentBanner(null);
+      setBanner(null);
       const res = await invoke('postComment');
       setReadiness((prev) => ({
         ...prev,
         auditTrail: res.auditTrail,
       }));
-      setCommentBanner(
-        `Posted ShipGuard report comment (#${res.commentId}) to ${res.issueKey}.`
-      );
+      setBanner({
+        appearance: 'confirmation',
+        title: 'Comment Posted',
+        text: `Posted ShipGuard report comment (#${res.commentId}) to ${res.issueKey}.`,
+      });
     } catch (err) {
       setError(err?.message || 'Failed to post Jira comment');
     } finally {
@@ -82,10 +103,17 @@ const App = () => {
     }
   };
 
-  if (error) {
+  if (!readiness && error) {
     return (
       <SectionMessage appearance="error" title="ShipGuard Evaluation Error">
-        <Text>{error}</Text>
+        <Stack space="space.100">
+          <Text>{error}</Text>
+          <Box>
+            <Button appearance="primary" isDisabled={refreshing} onClick={loadReadiness}>
+              {refreshing ? 'Retrying...' : 'Retry'}
+            </Button>
+          </Box>
+        </Stack>
       </SectionMessage>
     );
   }
@@ -100,6 +128,7 @@ const App = () => {
   }
 
   const verdictAppearance = VERDICT_APPEARANCE[readiness.verdict] || 'default';
+  const busy = refreshing || saving || commenting;
 
   return (
     <Stack space="space.200">
@@ -111,21 +140,27 @@ const App = () => {
           </Lozenge>
         </Inline>
         <Inline space="space.100">
-          <Button appearance="subtle" onClick={loadReadiness}>
-            Refresh
+          <Button appearance="subtle" isDisabled={busy} onClick={loadReadiness}>
+            {refreshing ? 'Refreshing...' : 'Refresh'}
           </Button>
-          <Button appearance="primary" isDisabled={saving} onClick={handleRecordCheck}>
+          <Button appearance="primary" isDisabled={busy} onClick={handleRecordCheck}>
             {saving ? 'Recording...' : 'Record Pre-Deploy Check'}
           </Button>
-          <Button appearance="default" isDisabled={commenting} onClick={handlePostComment}>
+          <Button appearance="default" isDisabled={busy} onClick={handlePostComment}>
             {commenting ? 'Posting...' : 'Post Jira Comment'}
           </Button>
         </Inline>
       </Stack>
 
-      {commentBanner && (
-        <SectionMessage appearance="confirmation" title="Comment Posted">
-          <Text>{commentBanner}</Text>
+      {error && (
+        <SectionMessage appearance="error" title="ShipGuard Error">
+          <Text>{error}</Text>
+        </SectionMessage>
+      )}
+
+      {banner && (
+        <SectionMessage appearance={banner.appearance} title={banner.title}>
+          <Text>{banner.text}</Text>
         </SectionMessage>
       )}
 
@@ -145,12 +180,17 @@ const App = () => {
 
       {readiness.blockers.length > 0 && (
         <SectionMessage appearance="warning" title="Unresolved Blockers">
-          <Stack space="space.050">
+          <Stack space="space.075">
             {readiness.blockers.map((b) => (
-              <Text key={b.key}>
-                <Strong>{b.key}</Strong> ({b.status}) — {b.summary}
-                {b.isSecurity ? ' [SECURITY/CVE]' : ''}
-              </Text>
+              <Inline key={b.key} space="space.100" alignBlock="center">
+                <Text>
+                  <Link href={b.browseUrl || `/browse/${b.key}`} openNewTab>
+                    {b.key}
+                  </Link>{' '}
+                  ({b.status}) — {b.summary}
+                </Text>
+                {b.isSecurity && <Lozenge appearance="removed">SECURITY / CVE</Lozenge>}
+              </Inline>
             ))}
           </Stack>
         </SectionMessage>
@@ -161,8 +201,18 @@ const App = () => {
           <Heading as="h4">Confluence Runbooks</Heading>
           {readiness.runbooks.map((rb) => (
             <Inline key={rb.id} space="space.100" alignBlock="center">
-              <Badge appearance="added">DOC</Badge>
-              <Text>{rb.title}</Text>
+              <Badge appearance={rb.relevance > 0 ? 'added' : 'default'}>
+                {rb.relevance > 0 ? 'MATCH' : 'SITE DOC'}
+              </Badge>
+              {rb.webUrl ? (
+                <Text>
+                  <Link href={rb.webUrl} openNewTab>
+                    {rb.title}
+                  </Link>
+                </Text>
+              ) : (
+                <Text>{rb.title}</Text>
+              )}
             </Inline>
           ))}
         </Stack>
@@ -174,11 +224,20 @@ const App = () => {
           {readiness.auditTrail.length === 0 ? (
             <Text>No checks recorded yet. Click "Record Pre-Deploy Check" or invoke via MCP.</Text>
           ) : (
-            readiness.auditTrail.slice(0, 5).map((entry, idx) => (
-              <Text key={`${entry.timestamp}-${idx}`}>
-                [{entry.timestamp}] <Strong>{entry.actor}</Strong> — {entry.verdict} ({entry.score}/100): {entry.notes}
-              </Text>
-            ))
+            readiness.auditTrail.slice(0, 5).map((entry, idx) => {
+              const displayDecision = entry.decision || entry.verdict;
+              const verdictSuffix =
+                entry.decision && entry.verdict && entry.decision !== entry.verdict
+                  ? ` [eval: ${entry.verdict}]`
+                  : '';
+              return (
+                <Text key={`${entry.timestamp}-${idx}`}>
+                  [{formatTimestamp(entry.timestamp)}] <Strong>{entry.actor}</Strong> —{' '}
+                  {displayDecision}
+                  {verdictSuffix} ({entry.score}/100): {entry.notes}
+                </Text>
+              );
+            })
           )}
         </Stack>
       </Box>
