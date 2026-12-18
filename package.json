@@ -1,6 +1,33 @@
 {
+  "name": "shipguard-mcp",
+  "version": "2.2.0",
+  "description": "Pre-deploy release and security readiness across Jira and Confluence, exposed to Rovo Studio and IDE agents via Atlassian MCP (rovo:mcp).",
+  "license": "MIT",
+  "homepage": "https://github.com/rahuldhole/shipguard-mcp#readme",
+  "keywords": [
+    "atlassian",
+    "forge",
+    "jira",
+    "confluence",
+    "rovo",
+    "mcp",
+    "release-readiness",
+    "devsecops"
+  ],
+  "engines": {
+    "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
+  },
   "scripts": {
-    "test": "node --test test/scoring-core.test.mjs"
+    "menu": "./scripts/tui.sh",
+    "lint": "forge lint",
+    "test": "node --test test/scoring-core.test.mjs",
+    "deploy:dev": "forge deploy --non-interactive -e development",
+    "install:dev": "(forge install --non-interactive --upgrade -s one-atlas-blfw.atlassian.net -p jira -e development || forge install --non-interactive -s one-atlas-blfw.atlassian.net -p jira -e development) && (forge install --non-interactive --upgrade -s one-atlas-blfw.atlassian.net -p confluence -e development || forge install --non-interactive -s one-atlas-blfw.atlassian.net -p confluence -e development)",
+    "logs": "forge logs -e development --since 15m",
+    "uninstall:dev": "(forge uninstall --non-interactive -s one-atlas-blfw.atlassian.net -p jira -e development || true) && (forge uninstall --non-interactive -s one-atlas-blfw.atlassian.net -p confluence -e development || true)",
+    "deploy:prod": "forge deploy --non-interactive -e production",
+    "install:prod": "(forge install --non-interactive --upgrade -s one-atlas-blfw.atlassian.net -p jira -e production || forge install --non-interactive -s one-atlas-blfw.atlassian.net -p jira -e production) && (forge install --non-interactive --upgrade -s one-atlas-blfw.atlassian.net -p confluence -e production || forge install --non-interactive -s one-atlas-blfw.atlassian.net -p confluence -e production)",
+    "tunnel": "forge tunnel"
   },
   "dependencies": {
     "@forge/api": "^8.6.1",

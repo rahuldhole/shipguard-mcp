@@ -19,6 +19,6 @@ ShipGuard MCP is an Atlassian Forge (`Runs on Atlassian`) app that computes dete
    - `audit:<ISSUE-KEY>` — capped (20 entries) pre-deploy audit trail keyed by canonical Jira issue key.
 3. **UI Kit Only (`@forge/react`):** Use only components exported by `@forge/react` (`Badge`, `Box`, `Button`, `Heading`, `Inline`, `Label`, `Link`, `Lozenge`, `SectionMessage`, `Spinner`, `Stack`, `Strong`, `Text`, `Textfield`, `Toggle`). Never use raw HTML tags (`<div>`, `<span>`, `<a>`) or `@forge/ui`.
 4. **Validation & Deploy Workflow:**
-   - Run `forge lint` in `shipguard-mcp/` before deploying.
-   - Use `mise run lint`, `mise run deploy:dev`, `mise run deploy:prod`, or `mise run menu`.
+   - Run `npm test` and `npm run lint` in `shipguard-mcp/` before deploying.
+   - Use `npm run deploy:dev`, `npm run deploy:prod`, or `npm run menu` (interactive TUI).
    - Always pass `--non-interactive` to `forge deploy`, `forge install`, `forge environments`, and `forge uninstall`.

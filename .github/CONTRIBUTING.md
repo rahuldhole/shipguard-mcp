@@ -3,11 +3,12 @@
 ## Prerequisites
 - **Node.js LTS:** `^22.23.4 || ^24.22.1 || >=26.12.1` (e.g., `nvm install 24 && nvm use 24`)
 - **Forge CLI:** `npm install -g @forge/cli` and `forge login`
-- **Optional TUI:** `brew install gum` + `mise` (`mise run menu`)
 
 ## Local Setup & Deploy
 ```bash
 npm install
+npm test
+npm run lint
 forge deploy -e development
 forge install -s <your-site>.atlassian.net -p jira -e development
 forge install -s <your-site>.atlassian.net -p confluence -e development
@@ -15,7 +16,7 @@ forge install -s <your-site>.atlassian.net -p confluence -e development
 
 Or use the interactive control center:
 ```bash
-mise run menu
+npm run menu
 ```
 
 ## Project Structure
