@@ -1,22 +1,41 @@
 import {
+  createRemediationTasks,
   evaluateIssueReadiness,
+  evaluateReleaseReadiness,
   postReadinessComment,
   recordDeployCheck,
 } from './readiness-engine';
 
 /**
- * MCP Tool 1: Evaluate full pre-deploy readiness across Jira blockers & Confluence runbooks.
+ * Rovo actions / MCP tools receive the invocation context either on the payload
+ * (`payload.context`) or as the second handler argument depending on the caller.
  */
-export async function getReleaseReadiness(payload) {
-  const issueKey = payload?.issueKey;
-  return evaluateIssueReadiness(issueKey);
+function cloudIdFrom(payload, context) {
+  return payload?.context?.cloudId || context?.cloudId || undefined;
+}
+
+/**
+ * Accept "SHIP-1" as well as the issue the agent is invoked from (Rovo in Jira context).
+ */
+function issueKeyFrom(payload) {
+  return payload?.issueKey || payload?.context?.jira?.issueKey || undefined;
+}
+
+/**
+ * MCP Tool 1: Evaluate full pre-deploy readiness across Jira blockers, Confluence
+ * runbooks, and Teamwork Graph pull requests / deployments.
+ */
+export async function getReleaseReadiness(payload, context) {
+  return evaluateIssueReadiness(issueKeyFrom(payload), { cloudId: cloudIdFrom(payload, context) });
 }
 
 /**
  * MCP Tool 2: Inspect unresolved security/CVE and dependency blockers for a Jira issue.
  */
-export async function checkSecurityBlockers(payload) {
-  const readiness = await evaluateIssueReadiness(payload?.issueKey);
+export async function checkSecurityBlockers(payload, context) {
+  const readiness = await evaluateIssueReadiness(issueKeyFrom(payload), {
+    cloudId: cloudIdFrom(payload, context),
+  });
   return {
     issueKey: readiness.issueKey,
     summary: readiness.summary,
@@ -32,7 +51,7 @@ export async function checkSecurityBlockers(payload) {
  */
 export async function recordDeployCheckAction(payload) {
   return recordDeployCheck({
-    issueKey: payload?.issueKey,
+    issueKey: issueKeyFrom(payload),
     actor: payload?.actor || 'MCP Agent',
     decision: payload?.decision,
     notes: payload?.notes || 'Checked via ShipGuard MCP',
@@ -44,7 +63,29 @@ export async function recordDeployCheckAction(payload) {
  */
 export async function postReadinessCommentAction(payload) {
   return postReadinessComment({
-    issueKey: payload?.issueKey,
+    issueKey: issueKeyFrom(payload),
     actor: payload?.actor || 'MCP Agent',
+  });
+}
+
+/**
+ * MCP Tool 5: Roll up readiness for every issue in a Jira fix version into one
+ * go/no-go release verdict with the highest-leverage blockers to fix first.
+ */
+export async function getVersionReadiness(payload, context) {
+  return evaluateReleaseReadiness({
+    projectKey: payload?.projectKey,
+    versionName: payload?.versionName,
+    cloudId: cloudIdFrom(payload, context),
+  });
+}
+
+/**
+ * MCP Tool 6: Create one Jira subtask per failing readiness gate (idempotent).
+ */
+export async function createRemediationTasksAction(payload, context) {
+  return createRemediationTasks({
+    issueKey: issueKeyFrom(payload),
+    cloudId: cloudIdFrom(payload, context),
   });
 }

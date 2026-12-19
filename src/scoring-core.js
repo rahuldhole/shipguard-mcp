@@ -2,6 +2,8 @@ export const DEFAULT_POLICY = {
   requireRunbook: true,
   hardBlockSecurity: true,
   requireAssignee: true,
+  checkDevActivity: true,
+  gateBlockOnCaution: false,
   minReadyScore: 80,
 };
 
@@ -275,6 +277,7 @@ export function computeReadinessScore({
   assigneeName = null,
   runbooks = { status: 'missing', pages: [], note: '' },
   policy = DEFAULT_POLICY,
+  devSignals = null,
 }) {
   const effectivePolicy = { ...DEFAULT_POLICY, ...(policy || {}) };
   const openSubtasks = (Array.isArray(subtasks) ? subtasks : []).filter(
@@ -391,6 +394,29 @@ export function computeReadinessScore({
     });
   }
 
+  if (effectivePolicy.checkDevActivity && devSignals && devSignals.status === 'connected') {
+    const penalty = Math.min(30, devSignals.penalty || 0);
+    score -= penalty;
+    gates.push({
+      id: 'devActivity',
+      label:
+        penalty > 0
+          ? 'Code & deployment risk (Teamwork Graph)'
+          : 'Code & deployments healthy (Teamwork Graph)',
+      passed: penalty === 0,
+      detail: devSignals.detail,
+    });
+  } else if (effectivePolicy.checkDevActivity) {
+    gates.push({
+      id: 'devActivity',
+      label: 'Code & deployment signals not linked',
+      passed: true,
+      detail:
+        devSignals?.note ||
+        'No pull requests or deployments linked via Teamwork Graph; gate skipped.',
+    });
+  }
+
   score = Math.max(0, Math.min(100, score));
   let verdict =
     score >= effectivePolicy.minReadyScore
@@ -410,4 +436,236 @@ export function computeReadinessScore({
     securityRiskCount,
     openSubtaskCount: openSubtasks.length,
   };
+}
+
+const VERDICT_RANK = { READY: 0, CAUTION: 1, BLOCKED: 2 };
+
+const OPEN_PR_STATES = new Set(['OPEN', 'DRAFT']);
+const FAILED_DEPLOY_STATES = new Set(['FAILED', 'ROLLED_BACK', 'CANCELLED']);
+
+/**
+ * Turn Teamwork Graph pull-request and deployment nodes linked to a work item
+ * into a deterministic dev-activity risk assessment.
+ *  - Open PR with no independent approval: -10 each (max -20)
+ *  - Merged/closed PR approved only by its own author: -10 each
+ *  - Latest deployment to any environment FAILED / ROLLED_BACK / CANCELLED: -15
+ *  - Staging/testing environments exist but none succeeded: -5
+ * Total dev-activity penalty is capped at 30.
+ */
+export function assessDevSignals({ pullRequests = [], deployments = [] } = {}) {
+  const prs = (Array.isArray(pullRequests) ? pullRequests : []).filter(Boolean);
+  const deps = (Array.isArray(deployments) ? deployments : []).filter(Boolean);
+
+  if (prs.length === 0 && deps.length === 0) {
+    return {
+      status: 'empty',
+      penalty: 0,
+      pullRequests: [],
+      deployments: [],
+      findings: [],
+      note: 'No pull requests or deployments are linked to this issue in Teamwork Graph.',
+    };
+  }
+
+  const findings = [];
+  let penalty = 0;
+  let unapprovedPenalty = 0;
+
+  const prSummaries = prs.map((pr) => {
+    const state = String(pr.status || '').toUpperCase();
+    const label = sanitizeShortText(pr.displayId || pr.title, 'PR', 60);
+    const reviewers = Array.isArray(pr.reviewers) ? pr.reviewers : [];
+    const approvers = reviewers.filter(
+      (r) => String(r?.approvalStatus || '').toUpperCase() === 'APPROVED'
+    );
+    const authorId = pr.author?.id || null;
+    const independentApprovers = approvers.filter((r) => !authorId || r?.user?.id !== authorId);
+    const isOpen = OPEN_PR_STATES.has(state);
+    const selfApprovedOnly = approvers.length > 0 && independentApprovers.length === 0;
+
+    if (isOpen && independentApprovers.length === 0) {
+      unapprovedPenalty += 10;
+      findings.push(`PR ${label} is ${state.toLowerCase()} without independent approval.`);
+    } else if (!isOpen && selfApprovedOnly) {
+      penalty += 10;
+      findings.push(`PR ${label} was approved only by its author.`);
+    }
+
+    return {
+      id: label,
+      title: sanitizeShortText(pr.title, label, 100),
+      status: state || 'UNKNOWN',
+      url: pr.url || null,
+      approvals: independentApprovers.length,
+      selfApprovedOnly,
+    };
+  });
+  penalty += Math.min(20, unapprovedPenalty);
+
+  // Keep only the latest deployment per environment
+  const latestByEnv = new Map();
+  for (const d of deps) {
+    const env = d.environment?.displayName || d.environment?.type || 'unknown';
+    const ts = Date.parse(d.lastUpdatedAt || '') || 0;
+    const prev = latestByEnv.get(env);
+    if (!prev || ts >= prev.ts) latestByEnv.set(env, { ...d, env, ts });
+  }
+  const depSummaries = Array.from(latestByEnv.values()).map((d) => ({
+    environment: d.env,
+    environmentType: String(d.environment?.type || '').toUpperCase() || 'UNMAPPED',
+    state: String(d.state || '').toUpperCase() || 'UNKNOWN',
+    url: d.url || null,
+    lastUpdatedAt: d.lastUpdatedAt || null,
+  }));
+
+  const failedEnvs = depSummaries.filter((d) => FAILED_DEPLOY_STATES.has(d.state));
+  if (failedEnvs.length > 0) {
+    penalty += 15;
+    findings.push(
+      `Latest deployment ${failedEnvs
+        .map((d) => `to ${d.environment} is ${d.state.toLowerCase().replace('_', ' ')}`)
+        .join('; ')}.`
+    );
+  }
+
+  const preProd = depSummaries.filter((d) => ['STAGING', 'TESTING'].includes(d.environmentType));
+  if (preProd.length > 0 && !preProd.some((d) => d.state === 'SUCCESSFUL')) {
+    penalty += 5;
+    findings.push('No successful staging/testing deployment yet.');
+  }
+
+  const detail =
+    findings.length > 0
+      ? findings.join(' ')
+      : `${prSummaries.length} PR(s) independently approved, ${depSummaries.length} environment(s) deployed cleanly.`;
+
+  return {
+    status: 'connected',
+    penalty: Math.min(30, penalty),
+    pullRequests: prSummaries,
+    deployments: depSummaries,
+    findings,
+    detail,
+  };
+}
+
+/**
+ * Roll up per-issue readiness results into a single release (fixVersion) verdict.
+ * The release is only as ready as its weakest issue: the worst verdict wins,
+ * and the release score is the minimum issue score (with the average reported for context).
+ */
+export function aggregateReleaseReadiness(results = [], { versionName = '', projectKey = '' } = {}) {
+  const evaluated = (Array.isArray(results) ? results : []).filter(
+    (r) => r && typeof r.score === 'number' && r.verdict
+  );
+  const failed = (Array.isArray(results) ? results : []).filter((r) => r && r.error);
+
+  if (evaluated.length === 0) {
+    return {
+      projectKey,
+      versionName,
+      verdict: failed.length > 0 ? 'BLOCKED' : 'READY',
+      score: failed.length > 0 ? 0 : 100,
+      averageScore: failed.length > 0 ? 0 : 100,
+      issueCount: 0,
+      counts: { READY: 0, CAUTION: 0, BLOCKED: 0 },
+      securityRiskCount: 0,
+      blockingIssues: [],
+      uniqueBlockers: [],
+      failedIssues: failed.map((f) => ({ issueKey: f.issueKey, error: f.error })),
+      headline:
+        failed.length > 0
+          ? `Could not evaluate ${failed.length} issue(s) in ${versionName || 'this release'}.`
+          : `No issues found in ${versionName || 'this release'}.`,
+    };
+  }
+
+  const counts = { READY: 0, CAUTION: 0, BLOCKED: 0 };
+  let worst = 'READY';
+  let minScore = 100;
+  let total = 0;
+  let securityRiskCount = 0;
+  const blockerMap = new Map();
+
+  for (const r of evaluated) {
+    counts[r.verdict] = (counts[r.verdict] || 0) + 1;
+    if ((VERDICT_RANK[r.verdict] ?? 0) > VERDICT_RANK[worst]) worst = r.verdict;
+    minScore = Math.min(minScore, r.score);
+    total += r.score;
+    securityRiskCount += Number(r.securityRiskCount || 0);
+    for (const b of Array.isArray(r.blockers) ? r.blockers : []) {
+      const existing = blockerMap.get(b.key);
+      if (existing) {
+        existing.blocks.push(r.issueKey);
+      } else {
+        blockerMap.set(b.key, { ...b, blocks: [r.issueKey] });
+      }
+    }
+  }
+
+  // An issue we could not evaluate means the release is not verifiably safe.
+  if (failed.length > 0 && VERDICT_RANK[worst] < VERDICT_RANK.CAUTION) worst = 'CAUTION';
+
+  const blockingIssues = evaluated
+    .filter((r) => r.verdict !== 'READY')
+    .sort((a, b) => a.score - b.score)
+    .map((r) => ({
+      issueKey: r.issueKey,
+      summary: r.summary,
+      verdict: r.verdict,
+      score: r.score,
+      failedGates: (r.gates || []).filter((g) => !g.passed).map((g) => g.label),
+    }));
+
+  // Blockers shared by multiple release issues are the highest-leverage fixes.
+  const uniqueBlockers = Array.from(blockerMap.values()).sort(
+    (a, b) => Number(b.isSecurity) - Number(a.isSecurity) || b.blocks.length - a.blocks.length
+  );
+
+  const averageScore = Math.round(total / evaluated.length);
+  const label = versionName || 'This release';
+  const headline =
+    worst === 'READY'
+      ? `${label} is ready to ship: all ${evaluated.length} issue(s) pass policy.`
+      : `${label} is ${worst}: ${counts.BLOCKED} blocked, ${counts.CAUTION} caution, ${counts.READY} ready` +
+        (uniqueBlockers.length > 0
+          ? `. Fix ${uniqueBlockers[0].key} first (blocks ${uniqueBlockers[0].blocks.length} issue(s)).`
+          : '.');
+
+  return {
+    projectKey,
+    versionName,
+    verdict: worst,
+    score: minScore,
+    averageScore,
+    issueCount: evaluated.length,
+    counts,
+    securityRiskCount,
+    blockingIssues,
+    uniqueBlockers,
+    failedIssues: failed.map((f) => ({ issueKey: f.issueKey, error: f.error })),
+    headline,
+  };
+}
+
+/**
+ * Decide whether a Jira workflow transition should be allowed by the ShipGuard gate.
+ * Only BLOCKED releases are stopped by default; `blockOnCaution` tightens the gate.
+ */
+export function decideTransitionGate(readiness, { blockOnCaution = false } = {}) {
+  if (!readiness || !readiness.verdict) {
+    return { result: true, errorMessage: undefined };
+  }
+  const shouldBlock =
+    readiness.verdict === 'BLOCKED' || (blockOnCaution && readiness.verdict === 'CAUTION');
+  if (!shouldBlock) return { result: true, errorMessage: undefined };
+
+  const failed = (readiness.gates || []).filter((g) => !g.passed).map((g) => g.label);
+  const blockerKeys = (readiness.blockers || []).map((b) => b.key);
+  const parts = [
+    `ShipGuard: ${readiness.issueKey} is ${readiness.verdict} (${readiness.score}/100).`,
+  ];
+  if (blockerKeys.length > 0) parts.push(`Resolve blockers: ${blockerKeys.join(', ')}.`);
+  if (failed.length > 0) parts.push(`Failing gates: ${failed.join('; ')}.`);
+  return { result: false, errorMessage: sanitizeShortText(parts.join(' '), 'Blocked by ShipGuard policy.', 480) };
 }

@@ -14,12 +14,59 @@ modules:
       render: native
       title: ShipGuard MCP
       icon: resource:icons;shipguard-icon.svg
+  jira:workflowValidator:
+    - key: shipguard-release-gate
+      name: ShipGuard Release Gate
+      description: >-
+        Blocks a release transition while the issue's ShipGuard verdict is BLOCKED
+        (or CAUTION when the strict-gate policy is on), and tells the user exactly
+        which blockers and gates to fix.
+      function: workflow-gate
+  rovo:agent:
+    - key: shipguard-release-captain
+      name: ShipGuard Release Captain
+      description: >-
+        Pre-deploy co-pilot that scores release readiness from Jira, Confluence and
+        Teamwork Graph, explains what blocks a ship, and drives fixes with your approval.
+      icon: resource:icons;shipguard-icon.svg
+      prompt: resource:prompts;release-captain.txt
+      followUpPrompt: >-
+        Suggest the single most useful next step for getting this release to READY,
+        phrased as a short question the user can accept.
+      conversationStarters:
+        - Is this issue safe to deploy?
+        - What is blocking this release from shipping?
+        - Roll up readiness for our next fix version
+        - Create tasks to fix the failing gates
+      actions:
+        - get-release-readiness
+        - check-security-blockers
+        - get-version-readiness
+        - create-remediation-tasks
+        - record-deploy-check
+        - post-readiness-comment
+      skills:
+        - pre-deploy-check
+  rovo:skill:
+    - key: pre-deploy-check
+      source:
+        dir: skills/pre-deploy-check
+      dependencies:
+        tools:
+          - get-release-readiness
+          - check-security-blockers
+          - get-version-readiness
+          - create-remediation-tasks
+          - record-deploy-check
+          - post-readiness-comment
   rovo:mcp:
     - key: shipguard-mcp-server
       name: ShipGuard MCP
       tools:
         - get-release-readiness
         - check-security-blockers
+        - get-version-readiness
+        - create-remediation-tasks
         - record-deploy-check
         - post-readiness-comment
   action:
@@ -28,9 +75,9 @@ modules:
       function: mcp-get-readiness
       actionVerb: GET
       description: >-
-        Evaluates pre-deploy release readiness for a Jira issue by checking unresolved
-        blocking issues, security/CVE risks, open subtasks, assignee, and Confluence
-        rollback runbooks. Returns a 0-100 score and READY/CAUTION/BLOCKED verdict.
+        Scores a Jira issue's deploy readiness (0-100, READY/CAUTION/BLOCKED) from
+        open blockers, security/CVE risk, subtasks, owner, Confluence runbooks, and
+        Teamwork Graph pull requests and deployments.
       inputs:
         issueKey:
           title: Jira Issue Key
@@ -78,6 +125,39 @@ modules:
           type: string
           required: false
           description: Optional agent or user name to attribute in the audit trail.
+    - key: get-version-readiness
+      name: Get version readiness
+      function: mcp-version-readiness
+      actionVerb: GET
+      description: >-
+        Rolls up release readiness for every issue in a Jira fix version (release)
+        into a single go/no-go verdict. Returns the weakest issues, shared blockers
+        ranked by how many issues they block, and per-verdict counts.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: Jira project key, such as SHIP.
+        versionName:
+          title: Fix Version
+          type: string
+          required: true
+          description: Exact name of the Jira fix version (release), such as v1.2.
+    - key: create-remediation-tasks
+      name: Create remediation tasks
+      function: mcp-create-remediation
+      actionVerb: CREATE
+      description: >-
+        Creates one Jira subtask under the issue for each failing ShipGuard readiness
+        gate (labelled shipguard-remediation). Idempotent: gates that already have an
+        open remediation subtask are skipped. Only call after the user confirms.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: Jira issue key to create remediation subtasks under, such as SHIP-1.
     - key: post-readiness-comment
       name: Post readiness comment
       function: mcp-post-comment
@@ -109,6 +189,12 @@ modules:
       handler: mcp-actions.recordDeployCheckAction
     - key: mcp-post-comment
       handler: mcp-actions.postReadinessCommentAction
+    - key: mcp-version-readiness
+      handler: mcp-actions.getVersionReadiness
+    - key: mcp-create-remediation
+      handler: mcp-actions.createRemediationTasksAction
+    - key: workflow-gate
+      handler: workflow-gate.validate
 resources:
   - key: main-ui-kit
     path: src/frontend/main-ui-kit
@@ -117,6 +203,8 @@ resources:
       entry-2: jira-issue-panel.jsx
   - key: icons
     path: static/icons
+  - key: prompts
+    path: prompts
 permissions:
   scopes:
     - read:jira-work
@@ -124,6 +212,9 @@ permissions:
     - read:confluence-content.summary
     - search:confluence
     - storage:app
+    - read:graph:issue:jira
+    - read:graph:pull-request:external
+    - read:graph:deployment:external
 app:
   runtime:
     name: nodejs26.x
@@ -132,8 +223,9 @@ app:
   id: ari:cloud:ecosystem::app/76536071-5559-4792-8d8b-16f01a509486
   rovo:
     tag: shipgrd
-    description: Pre-deploy release and security readiness checks across Jira and Confluence.
+    description: Pre-deploy release readiness from Jira, Confluence and Teamwork Graph.
     keywords:
       - mcp
       - release
       - security
+      - deploy

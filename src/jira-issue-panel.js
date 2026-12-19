@@ -1,5 +1,6 @@
 import Resolver from '@forge/resolver';
 import {
+  createRemediationTasks,
   evaluateIssueReadiness,
   postReadinessComment,
   recordDeployCheck,
@@ -9,7 +10,7 @@ const resolver = new Resolver();
 
 resolver.define('getReadiness', async (req) => {
   const issueKey = req?.context?.extension?.issue?.key;
-  return evaluateIssueReadiness(issueKey);
+  return evaluateIssueReadiness(issueKey, { cloudId: req?.context?.cloudId });
 });
 
 resolver.define('recordCheck', async (req) => {
@@ -28,6 +29,11 @@ resolver.define('postComment', async (req) => {
     issueKey,
     actor: 'Jira User',
   });
+});
+
+resolver.define('createRemediation', async (req) => {
+  const issueKey = req?.context?.extension?.issue?.key || req?.payload?.issueKey;
+  return createRemediationTasks({ issueKey, cloudId: req?.context?.cloudId });
 });
 
 export const handler = resolver.getDefinitions();

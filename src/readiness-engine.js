@@ -1,16 +1,39 @@
-import api, { route } from '@forge/api';
+import api, { getAppContext, route } from '@forge/api';
 import { kvs } from '@forge/kvs';
 import {
   DEFAULT_POLICY,
+  aggregateReleaseReadiness,
   computeReadinessScore,
   extractBlockers,
   rankRunbookPages,
   sanitizeShortText,
 } from './scoring-core.js';
+import { fetchDevSignals } from './teamwork-graph.js';
 
 export { DEFAULT_POLICY };
 
 const ISSUE_KEY_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,30}$/;
+const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9_]{0,30}$/;
+const RUNBOOK_CQL = 'type = "page" AND (title ~ "runbook" OR title ~ "rollback")';
+
+/**
+ * Resolve the Atlassian cloudId for Teamwork Graph ARIs: prefer the invocation
+ * context, then fall back to the installation context exposed by the Forge runtime.
+ */
+export function resolveCloudId(explicit) {
+  if (explicit) return explicit;
+  try {
+    const contexts = getAppContext()?.installation?.contexts || [];
+    const found = contexts.find((c) => c?.cloudId);
+    return found?.cloudId || null;
+  } catch {
+    return null;
+  }
+}
+
+function requester(asApp) {
+  return asApp ? api.asApp() : api.asUser();
+}
 
 /**
  * Extract https://<site>.atlassian.net origin from Jira REST `self` URLs.
@@ -128,6 +151,14 @@ export async function savePolicyConfig(updates) {
       typeof updates?.requireAssignee === 'boolean'
         ? updates.requireAssignee
         : current.requireAssignee,
+    checkDevActivity:
+      typeof updates?.checkDevActivity === 'boolean'
+        ? updates.checkDevActivity
+        : current.checkDevActivity,
+    gateBlockOnCaution:
+      typeof updates?.gateBlockOnCaution === 'boolean'
+        ? updates.gateBlockOnCaution
+        : current.gateBlockOnCaution,
     minReadyScore,
     updatedAt: new Date().toISOString(),
   };
@@ -172,20 +203,22 @@ export async function getRecentSampleIssues(limit = 5) {
  * Evaluate pre-deploy release & security readiness for a Jira issue.
  * Combines Jira issue/blocker signals, Confluence runbook discovery, configurable policy, and Forge KVS audit history.
  */
-export async function evaluateIssueReadiness(rawIssueKey) {
+export async function evaluateIssueReadiness(rawIssueKey, options = {}) {
+  const { asApp = false, cloudId: explicitCloudId, policy: presetPolicy, runbookResults } =
+    options || {};
   const queryKey = String(rawIssueKey || '').trim().toUpperCase();
   if (!queryKey) {
     throw new Error('issueKey is required');
   }
-  if (!ISSUE_KEY_PATTERN.test(queryKey)) {
+  if (!ISSUE_KEY_PATTERN.test(queryKey) || !queryKey.includes('-')) {
     throw new Error(`Invalid Jira issue key "${rawIssueKey}". Expected a key such as PROJ-1.`);
   }
 
   // 1. Load policy and fetch Jira issue details concurrently as the invoking user
+  //    (asApp is only used by the workflow-transition gate, which has no user context).
   const [policy, jiraRes] = await Promise.all([
-    getPolicyConfig(),
-    api
-      .asUser()
+    presetPolicy ? Promise.resolve(presetPolicy) : getPolicyConfig(),
+    requester(asApp)
       .requestJira(
         route`/rest/api/3/issue/${queryKey}?fields=summary,status,priority,issuetype,issuelinks,subtasks,assignee,labels`,
         { headers: { Accept: 'application/json' } }
@@ -211,9 +244,16 @@ export async function evaluateIssueReadiness(rawIssueKey) {
   const blockers = extractBlockers(fields.issuelinks, siteOrigin);
   const subtasks = Array.isArray(fields.subtasks) ? fields.subtasks : [];
 
-  // 3. Search Confluence for runbooks & load Forge KVS audit trail concurrently
-  const [runbooks, existingAudit] = await Promise.all([
-    searchConfluenceRunbooks(summary, issueKey, labels, siteOrigin),
+  // 3. Search Confluence for runbooks, read Teamwork Graph dev activity (PRs + deployments),
+  //    and load the Forge KVS audit trail concurrently
+  const cloudId = asApp ? null : resolveCloudId(explicitCloudId);
+  const [runbooks, devSignals, existingAudit] = await Promise.all([
+    runbookResults
+      ? rankRunbookPages(runbookResults, { issueSummary: summary, issueKey, labels, siteOrigin })
+      : searchConfluenceRunbooks(summary, issueKey, labels, siteOrigin, asApp),
+    policy.checkDevActivity && !asApp
+      ? fetchDevSignals({ cloudId, issueId: issue.id })
+      : Promise.resolve(null),
     kvs.get(`audit:${issueKey}`),
   ]);
   const auditTrail = Array.isArray(existingAudit) ? existingAudit : [];
@@ -225,6 +265,7 @@ export async function evaluateIssueReadiness(rawIssueKey) {
     assigneeName,
     runbooks,
     policy,
+    devSignals,
   });
 
   return {
@@ -242,6 +283,15 @@ export async function evaluateIssueReadiness(rawIssueKey) {
     securityRiskCount,
     runbooks: runbooks.pages,
     runbookStatus: runbooks.status,
+    devActivity: devSignals
+      ? {
+          status: devSignals.status,
+          pullRequests: devSignals.pullRequests,
+          deployments: devSignals.deployments,
+          findings: devSignals.findings,
+          note: devSignals.note || null,
+        }
+      : null,
     auditTrail,
     evaluatedAt: new Date().toISOString(),
   };
@@ -251,26 +301,29 @@ export async function evaluateIssueReadiness(rawIssueKey) {
  * Search Confluence for pages matching runbook or rollback procedures relevant to the release.
  * Fails gracefully if Confluence is not enabled or user lacks access.
  */
-async function searchConfluenceRunbooks(issueSummary, issueKey, labels = [], siteOrigin = null) {
+async function fetchRunbookCandidates(asApp = false) {
+  const res = await requester(asApp).requestConfluence(
+    route`/wiki/rest/api/content/search?cql=${RUNBOOK_CQL}&limit=25`,
+    { headers: { Accept: 'application/json' } }
+  );
+  if (!res.ok) {
+    const err = new Error(`Confluence search returned HTTP ${res.status}.`);
+    err.httpStatus = res.status;
+    throw err;
+  }
+  const data = await res.json();
+  return Array.isArray(data.results) ? data.results : [];
+}
+
+async function searchConfluenceRunbooks(
+  issueSummary,
+  issueKey,
+  labels = [],
+  siteOrigin = null,
+  asApp = false
+) {
   try {
-    const cql = 'type = "page" AND (title ~ "runbook" OR title ~ "rollback")';
-    const res = await api
-      .asUser()
-      .requestConfluence(route`/wiki/rest/api/content/search?cql=${cql}&limit=25`, {
-        headers: { Accept: 'application/json' },
-      });
-
-    if (!res.ok) {
-      return {
-        status: 'unavailable',
-        pages: [],
-        totalSiteRunbooks: 0,
-        note: `Confluence search returned HTTP ${res.status}.`,
-      };
-    }
-
-    const data = await res.json();
-    const results = Array.isArray(data.results) ? data.results : [];
+    const results = await fetchRunbookCandidates(asApp);
     return rankRunbookPages(results, { issueSummary, issueKey, labels, siteOrigin });
   } catch (err) {
     return {
@@ -462,5 +515,262 @@ export async function postReadinessComment({
     verdict: readiness.verdict,
     score: readiness.score,
     auditTrail: auditRes.auditTrail,
+  };
+}
+
+/**
+ * Run async tasks with bounded concurrency (keeps Forge invocations under rate limits).
+ */
+async function mapWithConcurrency(items, limit, fn) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      results[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+/**
+ * List a project's fix versions, unreleased first, for the release roll-up picker.
+ */
+export async function listProjectVersions(rawProjectKey) {
+  const projectKey = String(rawProjectKey || '').trim().toUpperCase();
+  if (!PROJECT_KEY_PATTERN.test(projectKey)) {
+    throw new Error(`Invalid Jira project key "${rawProjectKey}". Expected a key such as SHIP.`);
+  }
+  const res = await api
+    .asUser()
+    .requestJira(route`/rest/api/3/project/${projectKey}/versions`, {
+      headers: { Accept: 'application/json' },
+    });
+  if (!res.ok) {
+    throw new Error(
+      res.status === 404
+        ? `Project "${projectKey}" was not found or you do not have permission to view it.`
+        : `Failed to list versions for ${projectKey} (${res.status}).`
+    );
+  }
+  const data = await res.json();
+  const versions = (Array.isArray(data) ? data : [])
+    .filter((v) => v && !v.archived)
+    .map((v) => ({
+      id: v.id,
+      name: sanitizeShortText(v.name, v.id, 80),
+      released: Boolean(v.released),
+      releaseDate: v.releaseDate || null,
+    }));
+  versions.sort((a, b) => Number(a.released) - Number(b.released));
+  return { projectKey, versions };
+}
+
+/**
+ * Evaluate readiness for every issue in a Jira fix version and roll it up into a
+ * single go/no-go release verdict. Policy and Confluence runbook candidates are
+ * fetched once and shared across issues.
+ */
+export async function evaluateReleaseReadiness({
+  projectKey: rawProjectKey,
+  versionName,
+  cloudId,
+  maxIssues = 20,
+} = {}) {
+  const projectKey = String(rawProjectKey || '').trim().toUpperCase();
+  const cleanVersion = sanitizeShortText(versionName, '', 120);
+  if (!PROJECT_KEY_PATTERN.test(projectKey)) {
+    throw new Error(`Invalid Jira project key "${rawProjectKey}". Expected a key such as SHIP.`);
+  }
+  if (!cleanVersion) {
+    throw new Error('versionName is required (the Jira fix version, e.g. "v1.2").');
+  }
+  const limit = Math.max(1, Math.min(30, Number(maxIssues) || 20));
+  const escapedVersion = cleanVersion.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const jql = `project = "${projectKey}" AND fixVersion = "${escapedVersion}" ORDER BY priority DESC, key ASC`;
+
+  const [policy, searchRes, runbookResults] = await Promise.all([
+    getPolicyConfig(),
+    api
+      .asUser()
+      .requestJira(route`/rest/api/3/search/jql?jql=${jql}&fields=summary&maxResults=${limit}`, {
+        headers: { Accept: 'application/json' },
+      }),
+    fetchRunbookCandidates(false).catch(() => null),
+  ]);
+
+  if (!searchRes.ok) {
+    const errText = await searchRes.text();
+    let detail = '';
+    try {
+      detail = (JSON.parse(errText)?.errorMessages || []).join(' ');
+    } catch {
+      detail = '';
+    }
+    throw new Error(
+      `Could not search ${projectKey} fix version "${cleanVersion}" (${searchRes.status})${
+        detail ? `: ${sanitizeShortText(detail, '', 200)}` : '.'
+      }`
+    );
+  }
+
+  const data = await searchRes.json();
+  const keys = (Array.isArray(data?.issues) ? data.issues : []).map((i) => i.key).filter(Boolean);
+  const resolvedCloudId = resolveCloudId(cloudId);
+
+  const results = await mapWithConcurrency(keys, 4, async (key) => {
+    try {
+      return await evaluateIssueReadiness(key, {
+        cloudId: resolvedCloudId,
+        policy,
+        runbookResults: runbookResults || undefined,
+      });
+    } catch (err) {
+      return { issueKey: key, error: sanitizeShortText(err?.message, 'Evaluation failed', 200) };
+    }
+  });
+
+  const rollup = aggregateReleaseReadiness(results, { versionName: cleanVersion, projectKey });
+  return {
+    ...rollup,
+    truncated: Boolean(data?.nextPageToken),
+    issues: results
+      .filter((r) => !r.error)
+      .map((r) => ({
+        issueKey: r.issueKey,
+        summary: r.summary,
+        status: r.status,
+        verdict: r.verdict,
+        score: r.score,
+        securityRiskCount: r.securityRiskCount,
+      })),
+    evaluatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Create a Jira subtask per failing gate so the team can drive the release to READY.
+ * Skips gates that already have an open ShipGuard remediation subtask (idempotent).
+ */
+export async function createRemediationTasks({ issueKey: rawIssueKey, cloudId } = {}) {
+  const readiness = await evaluateIssueReadiness(rawIssueKey, { cloudId });
+  const failing = readiness.gates.filter((g) => !g.passed);
+  if (failing.length === 0) {
+    return {
+      issueKey: readiness.issueKey,
+      verdict: readiness.verdict,
+      score: readiness.score,
+      created: [],
+      skipped: [],
+      message: 'All gates pass; no remediation tasks needed.',
+    };
+  }
+
+  const issueRes = await api
+    .asUser()
+    .requestJira(route`/rest/api/3/issue/${readiness.issueKey}?fields=project,subtasks,issuetype`, {
+      headers: { Accept: 'application/json' },
+    });
+  if (!issueRes.ok) {
+    throw new Error(`Failed to load ${readiness.issueKey} for remediation (${issueRes.status}).`);
+  }
+  const issue = await issueRes.json();
+  if (issue.fields?.issuetype?.subtask) {
+    throw new Error(
+      `${readiness.issueKey} is itself a subtask; run remediation on its parent issue.`
+    );
+  }
+  const projectId = String(issue.fields?.project?.id || '');
+
+  const metaRes = await api
+    .asUser()
+    .requestJira(route`/rest/api/3/issue/createmeta/${projectId}/issuetypes`, {
+      headers: { Accept: 'application/json' },
+    });
+  if (!metaRes.ok) {
+    throw new Error(`Could not read issue types for project ${projectId} (${metaRes.status}).`);
+  }
+  const meta = await metaRes.json();
+  const issueTypes = meta?.issueTypes || meta?.values || [];
+  const subtaskType = issueTypes.find((t) => t?.subtask);
+  if (!subtaskType) {
+    throw new Error(
+      'This project has no subtask issue type, so remediation tasks cannot be created.'
+    );
+  }
+
+  const openSubtaskTitles = new Set(
+    (issue.fields?.subtasks || [])
+      .filter((st) => st.fields?.status?.statusCategory?.key !== 'done')
+      .map((st) => String(st.fields?.summary || '').toLowerCase())
+  );
+
+  const created = [];
+  const skipped = [];
+  for (const gate of failing) {
+    // Open subtasks are themselves a failing gate; don't create a task about tasks.
+    if (gate.id === 'subtasks') {
+      skipped.push(`${gate.label} (complete the existing subtasks)`);
+      continue;
+    }
+    const title = sanitizeShortText(`[ShipGuard] ${gate.label}`, '[ShipGuard] Fix failing gate', 200);
+    if (openSubtaskTitles.has(title.toLowerCase())) {
+      skipped.push(`${title} (already open)`);
+      continue;
+    }
+    const res = await api.asUser().requestJira(route`/rest/api/3/issue`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fields: {
+          project: { id: projectId },
+          parent: { key: readiness.issueKey },
+          issuetype: { id: subtaskType.id },
+          summary: title,
+          labels: ['shipguard-remediation'],
+          description: {
+            type: 'doc',
+            version: 1,
+            content: [
+              {
+                type: 'paragraph',
+                content: [
+                  {
+                    type: 'text',
+                    text: `ShipGuard gate "${gate.id}" failed at ${readiness.evaluatedAt}: ${gate.detail}`,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      }),
+    });
+    if (res.ok) {
+      const body = await res.json();
+      created.push({ key: body.key, summary: title });
+    } else {
+      skipped.push(`${title} (HTTP ${res.status})`);
+    }
+  }
+
+  await persistAuditEntry(readiness, {
+    actor: 'ShipGuard',
+    decision: readiness.verdict,
+    notes: `Created ${created.length} remediation subtask(s)${
+      created.length ? `: ${created.map((c) => c.key).join(', ')}` : ''
+    }`,
+  });
+
+  return {
+    issueKey: readiness.issueKey,
+    verdict: readiness.verdict,
+    score: readiness.score,
+    created,
+    skipped,
+    message: `Created ${created.length} remediation subtask(s)${
+      skipped.length ? `, skipped ${skipped.length}` : ''
+    }.`,
   };
 }

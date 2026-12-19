@@ -30,9 +30,11 @@
 > **First time using Jira apps?** Jira keeps issue panels collapsed by default—open any issue and click **Apps** directly below the issue title → **ShipGuard MCP** to expand it.
 
 1. **Install** — Use the **1-Click Install** button above and authorize your Jira + Confluence site.
-2. **Issue Panel** — Open any Jira issue → **Apps → ShipGuard MCP** to inspect the `0–100` Ship Confidence score, policy gates, unresolved blockers, Confluence runbooks, **Record Pre-Deploy Check**, and **Post Jira Comment**.
-3. **Global Page** — Navigate to **Apps → ShipGuard MCP** to configure **Release Policy Settings** (persisted in Forge Storage) and evaluate arbitrary issue keys.
-4. **Rovo Studio / MCP** — Go to **Rovo Studio → Tools → Connected apps → `shipguard-mcp`** (or wire up an MCP client via [`skill.md`](./skill.md)) to call the 4 exposed tools.
+2. **Issue Panel** — Open any Jira issue → **Apps → ShipGuard MCP** to inspect the `0–100` Ship Confidence score, policy gates, unresolved blockers, linked **pull requests and deployments (Teamwork Graph)**, Confluence runbooks, and the **Record Pre-Deploy Check**, **Post Jira Comment** and **Create Fix Tasks** buttons.
+3. **Global Page** — Navigate to **Apps → ShipGuard MCP** to run a **Release Go/No-Go** across a whole fix version, configure **Release Policy Settings** (persisted in Forge Storage), and evaluate arbitrary issue keys.
+4. **Rovo Agent** — Open Rovo chat → **ShipGuard Release Captain** and ask *"Is this issue safe to deploy?"* or *"Roll up readiness for v1.2"*.
+5. **Workflow Gate** — In **Jira settings → Work items → Workflows**, edit a workflow, select the release transition (e.g. → *Released*), and add the **ShipGuard Release Gate** validator. BLOCKED issues can no longer be moved through that transition.
+6. **MCP** — Go to **Rovo Studio → Tools → Connected apps → `shipguard-mcp`** (or wire up an IDE agent via [`skill.md`](./skill.md)) to call the 6 exposed tools.
 
 ---
 
@@ -42,22 +44,42 @@
   * Audits linked Jira blockers and applies heavier penalties—plus optional hard-blocking—when unresolved issues match security or CVE patterns.
   * Verifies subtask completion and release owner assignment.
   * Queries Confluence via CQL for matching `runbook` or `rollback` documentation.
+  * **Teamwork Graph dev signals:** reads the pull requests and deployments linked to the work item (Bitbucket, GitHub, GitLab, CI/CD) and penalises open PRs without independent approval, self-approved merges, a failed or rolled-back latest deployment, and a missing successful staging deploy. The penalty is capped at `-30`.
   * Emits a clear `READY`, `CAUTION`, or `BLOCKED` verdict against your saved policy.
+* **Release Go/No-Go** — Scores every issue in a Jira fix version. The release takes its weakest issue's verdict, and blockers shared across issues are ranked so the fix that unblocks the most work comes first.
+* **Workflow Release Gate (`jira:workflowValidator`)** — Enforces the verdict inside Jira itself and lists the exact blockers and failing gates in the error. Infrastructure errors fail open, so the gate never freezes a team's workflow.
+* **One-Click Remediation** — Creates one subtask per failing gate (labelled `shipguard-remediation`). Running it again skips gates that already have an open remediation subtask.
+* **Rovo Agent + Skill** — *ShipGuard Release Captain* (`rovo:agent`) and the reusable `pre-deploy-check` skill (`rovo:skill`) let any Rovo agent explain blockers and drive fixes. Write actions run only after the user confirms.
 * **Zero-Config UI Kit Surfaces** — Ships with `jira:issuePanel` and `jira:globalPage` out of the box across every project and issue key.
-* **Tenant-Isolated Audit Trail** — Persists pre-deploy checks and policy thresholds inside Forge Key-Value Storage (`@forge/kvs`).
+* **Tenant-Isolated Audit Trail** — Persists pre-deploy checks, overrides and policy thresholds inside Forge Key-Value Storage (`@forge/kvs`).
 
 ---
 
-## MCP Tools (`rovo:mcp`)
+## MCP Tools (`rovo:mcp`) and Rovo Actions
+
+All tools are shared by the MCP server, the Rovo agent and the Rovo skill.
 
 | Tool Key | Name | Purpose |
 | :--- | :--- | :--- |
-| `get-release-readiness` | Get release readiness | Full `0–100` readiness evaluation across Jira blockers and Confluence runbooks |
+| `get-release-readiness` | Get release readiness | Full `0–100` evaluation across Jira blockers, Confluence runbooks and Teamwork Graph PRs/deployments |
 | `check-security-blockers` | Check security blockers | Lists unresolved dependency and security/CVE blockers for an issue |
+| `get-version-readiness` | Get version readiness | Go/no-go roll-up for every issue in a fix version, with shared blockers ranked |
+| `create-remediation-tasks` | Create remediation tasks | Creates one Jira subtask per failing gate (idempotent) |
 | `record-deploy-check` | Record deploy check | Writes a timestamped pre-deploy audit entry to Forge Storage (`@forge/kvs`) |
 | `post-readiness-comment` | Post readiness comment | Publishes a formatted ADF readiness report directly to the Jira issue |
 
 > See [`skill.md`](./skill.md) for the recommended agent pre-deploy workflow.
+
+---
+
+## Codegeist 2026 Submission Map
+
+| | |
+| :--- | :--- |
+| **Category** | Apps for Software Teams |
+| **Best Agents (Rovo)** | `rovo:agent` *ShipGuard Release Captain*, reusable `rovo:skill` `pre-deploy-check`, 6 `action` modules other agents can invoke |
+| **Best app with Atlassian MCP** | `rovo:mcp` server `shipguard-mcp-server` exposing 6 tools |
+| **Best Teamwork Graph integration** | Reads PRs and deployments linked to each work item via `requestTeamworkGraph` (`read:graph:*` scopes) and turns them into a scored gate |
 
 ---
 
