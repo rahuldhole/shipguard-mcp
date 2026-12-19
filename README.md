@@ -33,7 +33,7 @@
 2. **Issue Panel** — Open any Jira issue → **Apps → ShipGuard MCP** to inspect the `0–100` Ship Confidence score, policy gates, unresolved blockers, linked **pull requests and deployments (Teamwork Graph)**, Confluence runbooks, and the **Record Pre-Deploy Check**, **Post Jira Comment** and **Create Fix Tasks** buttons.
 3. **Global Page** — Navigate to **Apps → ShipGuard MCP** to run a **Release Go/No-Go** across a whole fix version, configure **Release Policy Settings** (persisted in Forge Storage), and evaluate arbitrary issue keys.
 4. **Rovo Agent** — Open Rovo chat → **ShipGuard Release Captain** and ask *"Is this issue safe to deploy?"* or *"Roll up readiness for v1.2"*.
-5. **Workflow Gate** — In **Jira settings → Work items → Workflows**, edit a workflow, select the release transition (e.g. → *Released*), and add the **ShipGuard Release Gate** validator. BLOCKED issues can no longer be moved through that transition.
+5. **Workflow Gate** — In **Jira settings → Work items → Workflows** (for **Company-managed** projects; Jira Cloud does not expose Marketplace/Forge workflow validators in Team-managed workflows), edit a workflow, select the release transition (e.g. → *Done* or *Released*), and add **ShipGuard Release Gate** under *Marketplace rules*. BLOCKED issues can no longer be moved through that transition.
 6. **MCP** — Go to **Rovo Studio → Tools → Connected apps → `shipguard-mcp`** (or wire up an IDE agent via [`skill.md`](./skill.md)) to call the 6 exposed tools.
 
 ---
