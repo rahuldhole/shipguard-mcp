@@ -18,7 +18,7 @@
     "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
   },
   "scripts": {
-    "menu": "node scripts/tui.mjs",
+    "menu": "npx menuonboard",
     "setup": "command -v forge >/dev/null 2>&1 || npm install -g @forge/cli && npm install",
     "login": "forge login",
     "provision": "forge site provision",
