@@ -12,7 +12,7 @@ import { fetchDevSignals } from './teamwork-graph.js';
 
 export { DEFAULT_POLICY };
 
-const ISSUE_KEY_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,30}$/;
+const ISSUE_KEY_PATTERN = /^[A-Z][A-Z0-9_]{0,30}-\d+$/;
 const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9_]{0,30}$/;
 const RUNBOOK_CQL = 'type = "page" AND (title ~ "runbook" OR title ~ "rollback")';
 
@@ -204,33 +204,45 @@ export async function getRecentSampleIssues(limit = 5) {
  * Combines Jira issue/blocker signals, Confluence runbook discovery, configurable policy, and Forge KVS audit history.
  */
 export async function evaluateIssueReadiness(rawIssueKey, options = {}) {
-  const { asApp = false, cloudId: explicitCloudId, policy: presetPolicy, runbookResults } =
-    options || {};
+  const {
+    asApp = false,
+    cloudId: explicitCloudId,
+    policy: presetPolicy,
+    runbookResults,
+    prefetchedIssue = null,
+  } = options || {};
   const queryKey = String(rawIssueKey || '').trim().toUpperCase();
   if (!queryKey) {
     throw new Error('issueKey is required');
   }
-  if (!ISSUE_KEY_PATTERN.test(queryKey) || !queryKey.includes('-')) {
+  if (!ISSUE_KEY_PATTERN.test(queryKey)) {
     throw new Error(`Invalid Jira issue key "${rawIssueKey}". Expected a key such as PROJ-1.`);
   }
 
   // 1. Load policy and fetch Jira issue details concurrently as the invoking user
   //    (asApp is only used by the workflow-transition gate, which has no user context).
-  const [policy, jiraRes] = await Promise.all([
-    presetPolicy ? Promise.resolve(presetPolicy) : getPolicyConfig(),
-    requester(asApp)
-      .requestJira(
-        route`/rest/api/3/issue/${queryKey}?fields=summary,status,priority,issuetype,issuelinks,subtasks,assignee,labels`,
+  let policy;
+  let issue;
+  if (prefetchedIssue) {
+    policy = presetPolicy || (await getPolicyConfig());
+    issue = prefetchedIssue;
+  } else {
+    let jiraRes;
+    [policy, jiraRes] = await Promise.all([
+      presetPolicy ? Promise.resolve(presetPolicy) : getPolicyConfig(),
+      requester(asApp).requestJira(
+        route`/rest/api/3/issue/${queryKey}?fields=project,summary,status,priority,issuetype,issuelinks,subtasks,assignee,labels`,
         { headers: { Accept: 'application/json' } }
       ),
-  ]);
+    ]);
 
-  if (!jiraRes.ok) {
-    const errText = await jiraRes.text();
-    throw new Error(formatJiraError(queryKey, jiraRes.status, errText));
+    if (!jiraRes.ok) {
+      const errText = await jiraRes.text();
+      throw new Error(formatJiraError(queryKey, jiraRes.status, errText));
+    }
+
+    issue = await jiraRes.json();
   }
-
-  const issue = await jiraRes.json();
   const issueKey = String(issue.key || queryKey).trim().toUpperCase();
   const siteOrigin = extractSiteBaseUrl(issue.self);
   const fields = issue.fields || {};
@@ -294,6 +306,11 @@ export async function evaluateIssueReadiness(rawIssueKey, options = {}) {
       : null,
     auditTrail,
     evaluatedAt: new Date().toISOString(),
+    _issueMeta: {
+      projectId: String(fields.project?.id || ''),
+      isSubtask: Boolean(fields.issuetype?.subtask),
+      subtasks,
+    },
   };
 }
 
@@ -374,11 +391,12 @@ async function persistAuditEntry(readiness, { actor = 'Agent', decision, notes =
  */
 export async function recordDeployCheck({
   issueKey,
+  cloudId,
   actor = 'Agent',
   decision,
   notes = '',
 }) {
-  const readiness = await evaluateIssueReadiness(issueKey);
+  const readiness = await evaluateIssueReadiness(issueKey, { cloudId });
   return persistAuditEntry(readiness, { actor, decision, notes });
 }
 
@@ -388,9 +406,10 @@ export async function recordDeployCheck({
  */
 export async function postReadinessComment({
   issueKey,
+  cloudId,
   actor = 'Jira User',
 }) {
-  const readiness = await evaluateIssueReadiness(issueKey);
+  const readiness = await evaluateIssueReadiness(issueKey, { cloudId });
   const normalizedKey = readiness.issueKey;
   const cleanActor = sanitizeShortText(actor, 'Jira User', 60);
 
@@ -464,6 +483,22 @@ export async function postReadinessComment({
       }
     });
     adfContent.push({ type: 'paragraph', content: runbookNodes });
+  }
+
+  if (readiness.devActivity?.status === 'connected') {
+    const prCount = readiness.devActivity.pullRequests.length;
+    const depCount = readiness.devActivity.deployments.length;
+    const summaryText =
+      readiness.devActivity.findings.length > 0
+        ? readiness.devActivity.findings.join(' ')
+        : `${prCount} PR(s) and ${depCount} environment(s) healthy.`;
+    adfContent.push({
+      type: 'paragraph',
+      content: [
+        { type: 'text', text: 'Code & Deployments (Teamwork Graph): ', marks: [{ type: 'strong' }] },
+        { type: 'text', text: summaryText },
+      ],
+    });
   }
 
   adfContent.push({
@@ -594,9 +629,10 @@ export async function evaluateReleaseReadiness({
     getPolicyConfig(),
     api
       .asUser()
-      .requestJira(route`/rest/api/3/search/jql?jql=${jql}&fields=summary&maxResults=${limit}`, {
-        headers: { Accept: 'application/json' },
-      }),
+      .requestJira(
+        route`/rest/api/3/search/jql?jql=${jql}&fields=project,summary,status,priority,issuetype,issuelinks,subtasks,assignee,labels&maxResults=${limit}`,
+        { headers: { Accept: 'application/json' } }
+      ),
     fetchRunbookCandidates(false).catch(() => null),
   ]);
 
@@ -616,25 +652,31 @@ export async function evaluateReleaseReadiness({
   }
 
   const data = await searchRes.json();
-  const keys = (Array.isArray(data?.issues) ? data.issues : []).map((i) => i.key).filter(Boolean);
+  const rawIssues = (Array.isArray(data?.issues) ? data.issues : []).filter((i) => i?.key);
+  const truncated = Boolean(data?.nextPageToken);
   const resolvedCloudId = resolveCloudId(cloudId);
 
-  const results = await mapWithConcurrency(keys, 4, async (key) => {
+  const results = await mapWithConcurrency(rawIssues, 4, async (rawIssue) => {
     try {
-      return await evaluateIssueReadiness(key, {
+      return await evaluateIssueReadiness(rawIssue.key, {
         cloudId: resolvedCloudId,
         policy,
         runbookResults: runbookResults || undefined,
+        prefetchedIssue: rawIssue,
       });
     } catch (err) {
-      return { issueKey: key, error: sanitizeShortText(err?.message, 'Evaluation failed', 200) };
+      return { issueKey: rawIssue.key, error: sanitizeShortText(err?.message, 'Evaluation failed', 200) };
     }
   });
 
-  const rollup = aggregateReleaseReadiness(results, { versionName: cleanVersion, projectKey });
+  const rollup = aggregateReleaseReadiness(results, {
+    versionName: cleanVersion,
+    projectKey,
+    truncated,
+  });
   return {
     ...rollup,
-    truncated: Boolean(data?.nextPageToken),
+    truncated,
     issues: results
       .filter((r) => !r.error)
       .map((r) => ({
@@ -653,7 +695,11 @@ export async function evaluateReleaseReadiness({
  * Create a Jira subtask per failing gate so the team can drive the release to READY.
  * Skips gates that already have an open ShipGuard remediation subtask (idempotent).
  */
-export async function createRemediationTasks({ issueKey: rawIssueKey, cloudId } = {}) {
+export async function createRemediationTasks({
+  issueKey: rawIssueKey,
+  cloudId,
+  actor = 'ShipGuard',
+} = {}) {
   const readiness = await evaluateIssueReadiness(rawIssueKey, { cloudId });
   const failing = readiness.gates.filter((g) => !g.passed);
   if (failing.length === 0) {
@@ -663,25 +709,21 @@ export async function createRemediationTasks({ issueKey: rawIssueKey, cloudId } 
       score: readiness.score,
       created: [],
       skipped: [],
+      failed: [],
       message: 'All gates pass; no remediation tasks needed.',
     };
   }
 
-  const issueRes = await api
-    .asUser()
-    .requestJira(route`/rest/api/3/issue/${readiness.issueKey}?fields=project,subtasks,issuetype`, {
-      headers: { Accept: 'application/json' },
-    });
-  if (!issueRes.ok) {
-    throw new Error(`Failed to load ${readiness.issueKey} for remediation (${issueRes.status}).`);
-  }
-  const issue = await issueRes.json();
-  if (issue.fields?.issuetype?.subtask) {
+  const issueMeta = readiness._issueMeta || {};
+  if (issueMeta.isSubtask) {
     throw new Error(
       `${readiness.issueKey} is itself a subtask; run remediation on its parent issue.`
     );
   }
-  const projectId = String(issue.fields?.project?.id || '');
+  const projectId = issueMeta.projectId;
+  if (!projectId) {
+    throw new Error(`Could not determine project for ${readiness.issueKey}.`);
+  }
 
   const metaRes = await api
     .asUser()
@@ -701,13 +743,14 @@ export async function createRemediationTasks({ issueKey: rawIssueKey, cloudId } 
   }
 
   const openSubtaskTitles = new Set(
-    (issue.fields?.subtasks || [])
+    (issueMeta.subtasks || [])
       .filter((st) => st.fields?.status?.statusCategory?.key !== 'done')
       .map((st) => String(st.fields?.summary || '').toLowerCase())
   );
 
   const created = [];
   const skipped = [];
+  const failed = [];
   for (const gate of failing) {
     // Open subtasks are themselves a failing gate; don't create a task about tasks.
     if (gate.id === 'subtasks') {
@@ -751,17 +794,21 @@ export async function createRemediationTasks({ issueKey: rawIssueKey, cloudId } 
       const body = await res.json();
       created.push({ key: body.key, summary: title });
     } else {
-      skipped.push(`${title} (HTTP ${res.status})`);
+      failed.push(`${title} (HTTP ${res.status})`);
     }
   }
 
-  await persistAuditEntry(readiness, {
-    actor: 'ShipGuard',
-    decision: readiness.verdict,
-    notes: `Created ${created.length} remediation subtask(s)${
-      created.length ? `: ${created.map((c) => c.key).join(', ')}` : ''
-    }`,
-  });
+  if (created.length > 0) {
+    await persistAuditEntry(readiness, {
+      actor: sanitizeShortText(actor, 'ShipGuard', 60),
+      decision: readiness.verdict,
+      notes: `Created ${created.length} remediation subtask(s): ${created.map((c) => c.key).join(', ')}`,
+    });
+  }
+
+  const parts = [`Created ${created.length} remediation subtask(s)`];
+  if (skipped.length) parts.push(`skipped ${skipped.length}`);
+  if (failed.length) parts.push(`failed ${failed.length}`);
 
   return {
     issueKey: readiness.issueKey,
@@ -769,8 +816,7 @@ export async function createRemediationTasks({ issueKey: rawIssueKey, cloudId } 
     score: readiness.score,
     created,
     skipped,
-    message: `Created ${created.length} remediation subtask(s)${
-      skipped.length ? `, skipped ${skipped.length}` : ''
-    }.`,
+    failed,
+    message: `${parts.join(', ')}.`,
   };
 }

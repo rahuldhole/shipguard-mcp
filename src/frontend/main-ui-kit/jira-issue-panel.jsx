@@ -152,7 +152,7 @@ const App = () => {
 
   const verdictAppearance = VERDICT_APPEARANCE[readiness.verdict] || 'default';
   const busy = refreshing || saving || commenting || remediating;
-  const hasFailingGates = readiness.gates.some((g) => !g.passed);
+  const hasFailingGates = readiness.gates.some((g) => !g.passed && g.id !== 'subtasks');
   const dev = readiness.devActivity;
 
   return (
@@ -233,7 +233,8 @@ const App = () => {
             <Inline key={`pr-${pr.id}`} space="space.100" alignBlock="center">
               <Lozenge
                 appearance={
-                  pr.selfApprovedOnly || (pr.approvals === 0 && ['OPEN', 'DRAFT'].includes(pr.status))
+                  pr.selfApprovedOnly ||
+                  (pr.approvals === 0 && ['OPEN', 'DRAFT', 'MERGED'].includes(pr.status))
                     ? 'removed'
                     : 'success'
                 }
@@ -266,7 +267,14 @@ const App = () => {
                 {d.state}
               </Lozenge>
               <Text>
-                Deploy to <Strong>{d.environment}</Strong>
+                Deploy to{' '}
+                {d.url ? (
+                  <Link href={d.url} openNewTab>
+                    <Strong>{d.environment}</Strong>
+                  </Link>
+                ) : (
+                  <Strong>{d.environment}</Strong>
+                )}
                 {d.lastUpdatedAt ? ` · ${formatTimestamp(d.lastUpdatedAt)}` : ''}
               </Text>
             </Inline>

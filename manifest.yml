@@ -215,6 +215,7 @@ permissions:
     - read:graph:issue:jira
     - read:graph:pull-request:external
     - read:graph:deployment:external
+    - read:graph:user:atlassian
 app:
   runtime:
     name: nodejs26.x

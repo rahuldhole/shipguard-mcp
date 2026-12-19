@@ -17,8 +17,14 @@ function cloudIdFrom(payload, context) {
 /**
  * Accept "SHIP-1" as well as the issue the agent is invoked from (Rovo in Jira context).
  */
-function issueKeyFrom(payload) {
-  return payload?.issueKey || payload?.context?.jira?.issueKey || undefined;
+function issueKeyFrom(payload, context) {
+  return (
+    payload?.issueKey ||
+    payload?.context?.jira?.issueKey ||
+    context?.jira?.issueKey ||
+    context?.extension?.issue?.key ||
+    undefined
+  );
 }
 
 /**
@@ -26,14 +32,16 @@ function issueKeyFrom(payload) {
  * runbooks, and Teamwork Graph pull requests / deployments.
  */
 export async function getReleaseReadiness(payload, context) {
-  return evaluateIssueReadiness(issueKeyFrom(payload), { cloudId: cloudIdFrom(payload, context) });
+  return evaluateIssueReadiness(issueKeyFrom(payload, context), {
+    cloudId: cloudIdFrom(payload, context),
+  });
 }
 
 /**
  * MCP Tool 2: Inspect unresolved security/CVE and dependency blockers for a Jira issue.
  */
 export async function checkSecurityBlockers(payload, context) {
-  const readiness = await evaluateIssueReadiness(issueKeyFrom(payload), {
+  const readiness = await evaluateIssueReadiness(issueKeyFrom(payload, context), {
     cloudId: cloudIdFrom(payload, context),
   });
   return {
@@ -49,9 +57,10 @@ export async function checkSecurityBlockers(payload, context) {
 /**
  * MCP Tool 3: Persist a pre-deploy verification audit entry to Forge Storage.
  */
-export async function recordDeployCheckAction(payload) {
+export async function recordDeployCheckAction(payload, context) {
   return recordDeployCheck({
-    issueKey: issueKeyFrom(payload),
+    issueKey: issueKeyFrom(payload, context),
+    cloudId: cloudIdFrom(payload, context),
     actor: payload?.actor || 'MCP Agent',
     decision: payload?.decision,
     notes: payload?.notes || 'Checked via ShipGuard MCP',
@@ -61,9 +70,10 @@ export async function recordDeployCheckAction(payload) {
 /**
  * MCP Tool 4: Post a formatted ShipGuard readiness report comment onto the Jira issue.
  */
-export async function postReadinessCommentAction(payload) {
+export async function postReadinessCommentAction(payload, context) {
   return postReadinessComment({
-    issueKey: issueKeyFrom(payload),
+    issueKey: issueKeyFrom(payload, context),
+    cloudId: cloudIdFrom(payload, context),
     actor: payload?.actor || 'MCP Agent',
   });
 }
@@ -85,7 +95,8 @@ export async function getVersionReadiness(payload, context) {
  */
 export async function createRemediationTasksAction(payload, context) {
   return createRemediationTasks({
-    issueKey: issueKeyFrom(payload),
+    issueKey: issueKeyFrom(payload, context),
     cloudId: cloudIdFrom(payload, context),
+    actor: payload?.actor || 'MCP Agent',
   });
 }

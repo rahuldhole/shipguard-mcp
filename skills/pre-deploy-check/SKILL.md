@@ -15,9 +15,9 @@ Use this skill whenever someone asks whether work is ready to merge, release or 
    - Whole release: a project key and fix version name such as `SHIP` and `v1.2`.
 
 2. **Evaluate**
-   - Issue: call `get-release-readiness` with `issueKey`.
-   - Release: call `get-version-readiness` with `projectKey` and `versionName`.
-   - If the verdict is `BLOCKED` or `CAUTION`, or `securityRiskCount > 0`, call `check-security-blockers` for each affected issue.
+   - Issue: call `get-release-readiness` with `issueKey` (it already returns blockers and `securityRiskCount`).
+   - Release: call `get-version-readiness` with `projectKey` and `versionName` (it already returns `uniqueBlockers`).
+   - Use `check-security-blockers` only when you need a quick blocker-only check without full readiness scoring.
 
 3. **Explain**
    - First line: verdict and score, for example `BLOCKED - 45/100`.

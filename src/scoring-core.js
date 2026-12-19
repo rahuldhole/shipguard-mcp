@@ -280,9 +280,11 @@ export function computeReadinessScore({
   devSignals = null,
 }) {
   const effectivePolicy = { ...DEFAULT_POLICY, ...(policy || {}) };
-  const openSubtasks = (Array.isArray(subtasks) ? subtasks : []).filter(
-    (st) => st.fields?.status?.statusCategory?.key !== 'done'
-  );
+  const openSubtasks = (Array.isArray(subtasks) ? subtasks : []).filter((st) => {
+    const isDone = st.fields?.status?.statusCategory?.key === 'done';
+    const isRemediation = String(st.fields?.summary || '').trim().toLowerCase().startsWith('[shipguard]');
+    return !isDone && !isRemediation;
+  });
 
   let score = 100;
   const gates = [];
@@ -441,19 +443,25 @@ export function computeReadinessScore({
 const VERDICT_RANK = { READY: 0, CAUTION: 1, BLOCKED: 2 };
 
 const OPEN_PR_STATES = new Set(['OPEN', 'DRAFT']);
+const ABANDONED_PR_STATES = new Set(['DECLINED', 'CLOSED', 'SUPERSEDED']);
 const FAILED_DEPLOY_STATES = new Set(['FAILED', 'ROLLED_BACK', 'CANCELLED']);
+const TERMINAL_DEPLOY_STATES = new Set(['SUCCESSFUL', 'FAILED', 'ROLLED_BACK', 'CANCELLED']);
 
 /**
  * Turn Teamwork Graph pull-request and deployment nodes linked to a work item
  * into a deterministic dev-activity risk assessment.
+ *  - Abandoned PRs (DECLINED / CLOSED / SUPERSEDED) are ignored
  *  - Open PR with no independent approval: -10 each (max -20)
- *  - Merged/closed PR approved only by its own author: -10 each
- *  - Latest deployment to any environment FAILED / ROLLED_BACK / CANCELLED: -15
+ *  - Merged PR with no independent approval: -10 each
+ *  - Merged/other PR approved only by its own author: -10 each
+ *  - Latest terminal deployment to any environment FAILED / ROLLED_BACK / CANCELLED: -15
  *  - Staging/testing environments exist but none succeeded: -5
  * Total dev-activity penalty is capped at 30.
  */
 export function assessDevSignals({ pullRequests = [], deployments = [] } = {}) {
-  const prs = (Array.isArray(pullRequests) ? pullRequests : []).filter(Boolean);
+  const prs = (Array.isArray(pullRequests) ? pullRequests : [])
+    .filter(Boolean)
+    .filter((pr) => !ABANDONED_PR_STATES.has(String(pr.status || '').toUpperCase()));
   const deps = (Array.isArray(deployments) ? deployments : []).filter(Boolean);
 
   if (prs.length === 0 && deps.length === 0) {
@@ -479,16 +487,29 @@ export function assessDevSignals({ pullRequests = [], deployments = [] } = {}) {
       (r) => String(r?.approvalStatus || '').toUpperCase() === 'APPROVED'
     );
     const authorId = pr.author?.id || null;
-    const independentApprovers = approvers.filter((r) => !authorId || r?.user?.id !== authorId);
+    const authorName = pr.author?.name ? String(pr.author.name).trim().toLowerCase() : null;
+    const independentApprovers = approvers.filter((r) => {
+      if (authorId && r?.user?.id) {
+        return r.user.id !== authorId;
+      }
+      if (authorName && r?.user?.name) {
+        return String(r.user.name).trim().toLowerCase() !== authorName;
+      }
+      return true;
+    });
     const isOpen = OPEN_PR_STATES.has(state);
+    const isMerged = state === 'MERGED';
     const selfApprovedOnly = approvers.length > 0 && independentApprovers.length === 0;
 
     if (isOpen && independentApprovers.length === 0) {
       unapprovedPenalty += 10;
       findings.push(`PR ${label} is ${state.toLowerCase()} without independent approval.`);
-    } else if (!isOpen && selfApprovedOnly) {
+    } else if (selfApprovedOnly) {
       penalty += 10;
       findings.push(`PR ${label} was approved only by its author.`);
+    } else if (isMerged && independentApprovers.length === 0) {
+      penalty += 10;
+      findings.push(`PR ${label} was merged without independent approval.`);
     }
 
     return {
@@ -502,13 +523,24 @@ export function assessDevSignals({ pullRequests = [], deployments = [] } = {}) {
   });
   penalty += Math.min(20, unapprovedPenalty);
 
-  // Keep only the latest deployment per environment
-  const latestByEnv = new Map();
+  // Keep the latest terminal deployment per environment so IN_PROGRESS/PENDING retries
+  // do not mask a prior FAILED deployment. Fall back to the latest overall if none is terminal.
+  const latestTerminalByEnv = new Map();
+  const latestAnyByEnv = new Map();
   for (const d of deps) {
     const env = d.environment?.displayName || d.environment?.type || 'unknown';
     const ts = Date.parse(d.lastUpdatedAt || '') || 0;
-    const prev = latestByEnv.get(env);
-    if (!prev || ts >= prev.ts) latestByEnv.set(env, { ...d, env, ts });
+    const state = String(d.state || '').toUpperCase();
+    const prevAny = latestAnyByEnv.get(env);
+    if (!prevAny || ts >= prevAny.ts) latestAnyByEnv.set(env, { ...d, env, ts });
+    if (TERMINAL_DEPLOY_STATES.has(state)) {
+      const prevTerm = latestTerminalByEnv.get(env);
+      if (!prevTerm || ts >= prevTerm.ts) latestTerminalByEnv.set(env, { ...d, env, ts });
+    }
+  }
+  const latestByEnv = new Map();
+  for (const [env, entry] of latestAnyByEnv.entries()) {
+    latestByEnv.set(env, latestTerminalByEnv.get(env) || entry);
   }
   const depSummaries = Array.from(latestByEnv.values()).map((d) => ({
     environment: d.env,
@@ -554,7 +586,10 @@ export function assessDevSignals({ pullRequests = [], deployments = [] } = {}) {
  * The release is only as ready as its weakest issue: the worst verdict wins,
  * and the release score is the minimum issue score (with the average reported for context).
  */
-export function aggregateReleaseReadiness(results = [], { versionName = '', projectKey = '' } = {}) {
+export function aggregateReleaseReadiness(
+  results = [],
+  { versionName = '', projectKey = '', truncated = false } = {}
+) {
   const evaluated = (Array.isArray(results) ? results : []).filter(
     (r) => r && typeof r.score === 'number' && r.verdict
   );
@@ -564,9 +599,9 @@ export function aggregateReleaseReadiness(results = [], { versionName = '', proj
     return {
       projectKey,
       versionName,
-      verdict: failed.length > 0 ? 'BLOCKED' : 'READY',
-      score: failed.length > 0 ? 0 : 100,
-      averageScore: failed.length > 0 ? 0 : 100,
+      verdict: failed.length > 0 ? 'BLOCKED' : 'CAUTION',
+      score: 0,
+      averageScore: 0,
       issueCount: 0,
       counts: { READY: 0, CAUTION: 0, BLOCKED: 0 },
       securityRiskCount: 0,
@@ -584,7 +619,6 @@ export function aggregateReleaseReadiness(results = [], { versionName = '', proj
   let worst = 'READY';
   let minScore = 100;
   let total = 0;
-  let securityRiskCount = 0;
   const blockerMap = new Map();
 
   for (const r of evaluated) {
@@ -592,7 +626,6 @@ export function aggregateReleaseReadiness(results = [], { versionName = '', proj
     if ((VERDICT_RANK[r.verdict] ?? 0) > VERDICT_RANK[worst]) worst = r.verdict;
     minScore = Math.min(minScore, r.score);
     total += r.score;
-    securityRiskCount += Number(r.securityRiskCount || 0);
     for (const b of Array.isArray(r.blockers) ? r.blockers : []) {
       const existing = blockerMap.get(b.key);
       if (existing) {
@@ -603,8 +636,9 @@ export function aggregateReleaseReadiness(results = [], { versionName = '', proj
     }
   }
 
-  // An issue we could not evaluate means the release is not verifiably safe.
+  // An issue we could not evaluate or a truncated result means the release is not verifiably safe.
   if (failed.length > 0 && VERDICT_RANK[worst] < VERDICT_RANK.CAUTION) worst = 'CAUTION';
+  if (truncated && worst === 'READY') worst = 'CAUTION';
 
   const blockingIssues = evaluated
     .filter((r) => r.verdict !== 'READY')
@@ -621,16 +655,23 @@ export function aggregateReleaseReadiness(results = [], { versionName = '', proj
   const uniqueBlockers = Array.from(blockerMap.values()).sort(
     (a, b) => Number(b.isSecurity) - Number(a.isSecurity) || b.blocks.length - a.blocks.length
   );
+  const securityRiskCount = uniqueBlockers.filter((b) => b.isSecurity).length;
 
   const averageScore = Math.round(total / evaluated.length);
   const label = versionName || 'This release';
-  const headline =
-    worst === 'READY'
-      ? `${label} is ready to ship: all ${evaluated.length} issue(s) pass policy.`
-      : `${label} is ${worst}: ${counts.BLOCKED} blocked, ${counts.CAUTION} caution, ${counts.READY} ready` +
-        (uniqueBlockers.length > 0
-          ? `. Fix ${uniqueBlockers[0].key} first (blocks ${uniqueBlockers[0].blocks.length} issue(s)).`
-          : '.');
+  let headline;
+  if (worst === 'READY') {
+    headline = `${label} is ready to ship: all ${evaluated.length} issue(s) pass policy.`;
+  } else if (truncated && counts.BLOCKED === 0 && counts.CAUTION === 0 && failed.length === 0) {
+    headline = `${label} is CAUTION: first ${evaluated.length} issue(s) pass policy, but additional issues were truncated.`;
+  } else {
+    headline =
+      `${label} is ${worst}: ${counts.BLOCKED} blocked, ${counts.CAUTION} caution, ${counts.READY} ready` +
+      (uniqueBlockers.length > 0
+        ? `. Fix ${uniqueBlockers[0].key} first (blocks ${uniqueBlockers[0].blocks.length} issue(s)).`
+        : '.') +
+      (truncated ? ' (Results truncated — additional issues exist.)' : '');
+  }
 
   return {
     projectKey,

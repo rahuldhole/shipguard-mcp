@@ -187,8 +187,8 @@ const App = () => {
       <Stack space="space.100">
         <Heading as="h2">ShipGuard MCP — Release & Security Readiness</Heading>
         <Text>
-          Deterministic pre-deploy gates across Jira blockers and Confluence runbooks, exposed to
-          Rovo Studio and external IDE agents via <Strong>rovo:mcp</Strong>.
+          Deterministic pre-deploy gates across Jira blockers, Confluence runbooks, Teamwork Graph
+          PRs/deployments, workflow release gating, and Rovo — exposed via <Strong>rovo:mcp</Strong>.
         </Text>
       </Stack>
 
@@ -511,6 +511,62 @@ const App = () => {
                 ))}
               </Stack>
             </SectionMessage>
+          )}
+
+          {result.devActivity?.status === 'connected' && (
+            <Stack space="space.050">
+              <Heading as="h4">Code & Deployments (Teamwork Graph)</Heading>
+              {result.devActivity.pullRequests.map((pr) => (
+                <Inline key={`pr-${pr.id}`} space="space.100" alignBlock="center">
+                  <Lozenge
+                    appearance={
+                      pr.selfApprovedOnly ||
+                      (pr.approvals === 0 && ['OPEN', 'DRAFT', 'MERGED'].includes(pr.status))
+                        ? 'removed'
+                        : 'success'
+                    }
+                  >
+                    PR {pr.status}
+                  </Lozenge>
+                  <Text>
+                    {pr.url ? (
+                      <Link href={pr.url} openNewTab>
+                        {pr.id}
+                      </Link>
+                    ) : (
+                      pr.id
+                    )}{' '}
+                    — {pr.title} ({pr.approvals} independent approval{pr.approvals === 1 ? '' : 's'})
+                  </Text>
+                </Inline>
+              ))}
+              {result.devActivity.deployments.map((d) => (
+                <Inline key={`dep-${d.environment}`} space="space.100" alignBlock="center">
+                  <Lozenge
+                    appearance={
+                      d.state === 'SUCCESSFUL'
+                        ? 'success'
+                        : ['FAILED', 'ROLLED_BACK', 'CANCELLED'].includes(d.state)
+                        ? 'removed'
+                        : 'inprogress'
+                    }
+                  >
+                    {d.state}
+                  </Lozenge>
+                  <Text>
+                    Deploy to{' '}
+                    {d.url ? (
+                      <Link href={d.url} openNewTab>
+                        <Strong>{d.environment}</Strong>
+                      </Link>
+                    ) : (
+                      <Strong>{d.environment}</Strong>
+                    )}
+                    {d.lastUpdatedAt ? ` · ${d.lastUpdatedAt}` : ''}
+                  </Text>
+                </Inline>
+              ))}
+            </Stack>
           )}
 
           {result.runbooks.length > 0 && (

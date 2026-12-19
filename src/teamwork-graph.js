@@ -68,9 +68,7 @@ export async function fetchDevSignals({ cloudId, issueId } = {}) {
       .requestTeamworkGraph(
         DEV_ACTIVITY_QUERY,
         { id: `ari:cloud:jira:${cloudId}:issue/${issueId}` },
-        'shipguard_devActivity',
-        undefined,
-        { 'X-Query-Context': `ari:cloud:platform::site/${cloudId}` }
+        'shipguard_devActivity'
       );
 
     if (!res.ok) {
@@ -86,7 +84,9 @@ export async function fetchDevSignals({ cloudId, issueId } = {}) {
 
     const body = await res.json();
     const data = body?.data || {};
-    if (!body?.data && Array.isArray(body?.errors) && body.errors.length > 0) {
+    const prs = nodesOf(data.prs);
+    const deps = nodesOf(data.deps);
+    if (Array.isArray(body?.errors) && body.errors.length > 0 && prs.length === 0 && deps.length === 0) {
       return {
         status: 'unavailable',
         penalty: 0,
@@ -98,8 +98,8 @@ export async function fetchDevSignals({ cloudId, issueId } = {}) {
     }
 
     return assessDevSignals({
-      pullRequests: nodesOf(data.prs),
-      deployments: nodesOf(data.deps),
+      pullRequests: prs,
+      deployments: deps,
     });
   } catch (err) {
     return {
