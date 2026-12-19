@@ -34,6 +34,7 @@ const App = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [commenting, setCommenting] = useState(false);
+  const [remediating, setRemediating] = useState(false);
   const [banner, setBanner] = useState(null);
 
   const loadReadiness = async () => {
@@ -103,6 +104,28 @@ const App = () => {
     }
   };
 
+  const handleRemediation = async () => {
+    if (!readiness) return;
+    try {
+      setRemediating(true);
+      setError(null);
+      setBanner(null);
+      const res = await invoke('createRemediation');
+      const createdKeys = res.created.map((c) => c.key).join(', ');
+      setBanner({
+        appearance: res.created.length > 0 ? 'confirmation' : 'information',
+        title: res.created.length > 0 ? 'Remediation Tasks Created' : 'No New Tasks',
+        text: res.created.length > 0 ? `${res.message} ${createdKeys}` : res.message,
+      });
+      const refreshed = await invoke('getReadiness');
+      setReadiness(refreshed);
+    } catch (err) {
+      setError(err?.message || 'Failed to create remediation tasks');
+    } finally {
+      setRemediating(false);
+    }
+  };
+
   if (!readiness && error) {
     return (
       <SectionMessage appearance="error" title="ShipGuard Evaluation Error">
@@ -128,7 +151,9 @@ const App = () => {
   }
 
   const verdictAppearance = VERDICT_APPEARANCE[readiness.verdict] || 'default';
-  const busy = refreshing || saving || commenting;
+  const busy = refreshing || saving || commenting || remediating;
+  const hasFailingGates = readiness.gates.some((g) => !g.passed);
+  const dev = readiness.devActivity;
 
   return (
     <Stack space="space.200">
@@ -149,6 +174,11 @@ const App = () => {
           <Button appearance="default" isDisabled={busy} onClick={handlePostComment}>
             {commenting ? 'Posting...' : 'Post Jira Comment'}
           </Button>
+          {hasFailingGates && (
+            <Button appearance="warning" isDisabled={busy} onClick={handleRemediation}>
+              {remediating ? 'Creating...' : 'Create Fix Tasks'}
+            </Button>
+          )}
         </Inline>
       </Stack>
 
@@ -194,6 +224,54 @@ const App = () => {
             ))}
           </Stack>
         </SectionMessage>
+      )}
+
+      {dev && dev.status === 'connected' && (
+        <Stack space="space.050">
+          <Heading as="h4">Code & Deployments (Teamwork Graph)</Heading>
+          {dev.pullRequests.map((pr) => (
+            <Inline key={`pr-${pr.id}`} space="space.100" alignBlock="center">
+              <Lozenge
+                appearance={
+                  pr.selfApprovedOnly || (pr.approvals === 0 && ['OPEN', 'DRAFT'].includes(pr.status))
+                    ? 'removed'
+                    : 'success'
+                }
+              >
+                PR {pr.status}
+              </Lozenge>
+              <Text>
+                {pr.url ? (
+                  <Link href={pr.url} openNewTab>
+                    {pr.id}
+                  </Link>
+                ) : (
+                  pr.id
+                )}{' '}
+                — {pr.title} ({pr.approvals} independent approval{pr.approvals === 1 ? '' : 's'})
+              </Text>
+            </Inline>
+          ))}
+          {dev.deployments.map((d) => (
+            <Inline key={`dep-${d.environment}`} space="space.100" alignBlock="center">
+              <Lozenge
+                appearance={
+                  d.state === 'SUCCESSFUL'
+                    ? 'success'
+                    : ['FAILED', 'ROLLED_BACK', 'CANCELLED'].includes(d.state)
+                    ? 'removed'
+                    : 'inprogress'
+                }
+              >
+                {d.state}
+              </Lozenge>
+              <Text>
+                Deploy to <Strong>{d.environment}</Strong>
+                {d.lastUpdatedAt ? ` · ${formatTimestamp(d.lastUpdatedAt)}` : ''}
+              </Text>
+            </Inline>
+          ))}
+        </Stack>
       )}
 
       {readiness.runbooks.length > 0 && (

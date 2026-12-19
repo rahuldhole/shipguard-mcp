@@ -1,13 +1,13 @@
 # ShipGuard MCP — Agent Skill (`skill.md`)
 
-Use **ShipGuard MCP** before merging or deploying any service tracked in Jira. It combines Jira issue/blocker signals, Confluence rollback runbook verification, configurable release policies, and a persistent Forge Storage audit trail.
+Use **ShipGuard MCP** before merging or deploying any service tracked in Jira. It combines Jira issue/blocker signals, Teamwork Graph pull requests and deployments, Confluence rollback runbook verification, configurable release policies, and a persistent Forge Storage audit trail.
 
 ## Exposed MCP Tools (`rovo:mcp`)
 
 1. **`get-release-readiness`**
    - **Input:** `{ "issueKey": "SHIP-1" }`
    - **When to use:** Always run this first before deploying or approving a release.
-   - **Output:** `score` (`0-100`), `verdict` (`READY` | `CAUTION` | `BLOCKED`), `policy`, policy `gates`, unresolved `blockers`, discovered Confluence `runbooks`, and `auditTrail`.
+   - **Output:** `score` (`0-100`), `verdict` (`READY` | `CAUTION` | `BLOCKED`), `policy`, policy `gates`, unresolved `blockers`, discovered Confluence `runbooks`, Teamwork Graph `devActivity` (linked PRs and deployments), and `auditTrail`.
 
 2. **`check-security-blockers`**
    - **Input:** `{ "issueKey": "SHIP-1" }`
@@ -20,6 +20,14 @@ Use **ShipGuard MCP** before merging or deploying any service tracked in Jira. I
 4. **`post-readiness-comment`**
    - **Input:** `{ "issueKey": "SHIP-1", "actor": "Cursor Agent" }`
    - **When to use:** When you want the full readiness report posted permanently to the Jira issue's activity feed.
+
+5. **`get-version-readiness`**
+   - **Input:** `{ "projectKey": "SHIP", "versionName": "v1.2" }`
+   - **When to use:** For a go/no-go on a whole release. Returns the worst verdict, per-verdict `counts`, `blockingIssues`, and `uniqueBlockers` ranked by how many release issues each blocks (security first).
+
+6. **`create-remediation-tasks`**
+   - **Input:** `{ "issueKey": "SHIP-1" }`
+   - **When to use:** Only after the user confirms. Creates one `shipguard-remediation` subtask per failing gate; rerunning skips gates that already have an open subtask.
 
 ## Recommended Pre-Deploy Agent Workflow
 
