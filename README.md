@@ -22,6 +22,14 @@
   </a>
 </p>
 
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=ymoIhUjW-5w">
+    <img src="https://img.youtube.com/vi/ymoIhUjW-5w/maxresdefault.jpg" alt="ShipGuard Demo" width="560" />
+  </a>
+  <br />
+  <sub>▶ <a href="https://www.youtube.com/watch?v=ymoIhUjW-5w">Watch the ShipGuard MCP Demo on YouTube</a></sub>
+</p>
+
 ---
 
 ## Quick Start
