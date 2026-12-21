@@ -1,7 +1,7 @@
 ---
 name: pre-deploy-check
 description: Decide whether a Jira issue or fix version is safe to deploy using ShipGuard readiness gates (Jira blockers, security/CVE risk, subtasks, owner, Confluence runbooks, Teamwork Graph PRs and deployments), then drive fixes and record the decision with user approval.
-allowed-tools: get-release-readiness check-security-blockers get-version-readiness create-remediation-tasks record-deploy-check post-readiness-comment
+allowed-tools: get-release-readiness check-security-blockers get-version-readiness create-remediation-tasks record-deploy-check post-readiness-comment get-path-to-ready get-project-risk-radar
 ---
 
 # Pre-deploy check
@@ -17,6 +17,8 @@ Use this skill whenever someone asks whether work is ready to merge, release or 
 2. **Evaluate**
    - Issue: call `get-release-readiness` with `issueKey` (it already returns blockers and `securityRiskCount`).
    - Release: call `get-version-readiness` with `projectKey` and `versionName` (it already returns `uniqueBlockers`).
+   - No fix versions in the project: call `get-project-risk-radar` with `projectKey` to score all open work.
+   - Plan only: call `get-path-to-ready` with `issueKey` to get every fix ranked by points recovered and the shortest plan to READY.
    - Use `check-security-blockers` only when you need a quick blocker-only check without full readiness scoring.
 
 3. **Explain**

@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, {
   Badge,
+  BarChart,
   Box,
   Button,
+  DonutChart,
+  DynamicTable,
+  EmptyState,
   Heading,
   Inline,
   Label,
@@ -12,9 +16,14 @@ import ForgeReconciler, {
   Spinner,
   Stack,
   Strong,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Text,
   Textfield,
   Toggle,
+  xcss,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 
@@ -24,12 +33,245 @@ const VERDICT_APPEARANCE = {
   BLOCKED: 'removed',
 };
 
+const cardStyle = xcss({
+  borderRadius: 'border.radius.200',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderColor: 'color.border',
+});
+
+const heroStyle = xcss({
+  borderRadius: 'border.radius.200',
+});
+
+const AGENTS = [
+  {
+    name: 'ShipGuard Release Captain',
+    text: 'Go/no-go for an issue or release: explains failing gates, the path to READY and the score trend, then creates fix tasks or posts the report after you confirm.',
+    ask: '"Is KAN-1 safe to deploy?" · "What is the fastest path to READY?"',
+  },
+  {
+    name: 'ShipGuard Security Sentinel',
+    text: 'Scans a whole project for CVE and security blockers, ranks them by how many releases each holds up, and turns the top one into owned work.',
+    ask: '"Which security issues are blocking our releases?"',
+  },
+];
+
+function Card({ children, tone }) {
+  return (
+    <Box
+      padding="space.200"
+      backgroundColor={tone || 'elevation.surface'}
+      xcss={cardStyle}
+    >
+      {children}
+    </Box>
+  );
+}
+
+function PolicyToggle({ id, label, checked, disabled, onToggle }) {
+  return (
+    <Inline space="space.100" alignBlock="center">
+      <Toggle id={id} isChecked={checked} isDisabled={disabled} onChange={onToggle} />
+      <Label labelFor={id}>{label}</Label>
+    </Inline>
+  );
+}
+
+function ReleaseResult({ release }) {
+  const donutData = ['BLOCKED', 'CAUTION', 'READY']
+    .map((v) => ({ verdict: v, count: release.counts[v] || 0 }))
+    .filter((d) => d.count > 0);
+  const barData = release.issues.map((i) => ({ issue: i.issueKey, score: i.score, verdict: i.verdict }));
+
+  const rows = release.issues.map((it) => ({
+    key: it.issueKey,
+    cells: [
+      {
+        key: 'key',
+        content: (
+          <Link href={`/browse/${it.issueKey}`} openNewTab>
+            {it.issueKey}
+          </Link>
+        ),
+      },
+      { key: 'summary', content: it.summary },
+      {
+        key: 'verdict',
+        content: (
+          <Lozenge appearance={VERDICT_APPEARANCE[it.verdict] || 'default'}>
+            {`${it.verdict} ${it.score}`}
+          </Lozenge>
+        ),
+      },
+      {
+        key: 'trend',
+        content: it.trendDelta ? `${it.trendDelta > 0 ? '▲' : '▼'} ${Math.abs(it.trendDelta)}` : '—',
+      },
+      { key: 'next', content: it.nextStep || 'Ready to ship' },
+    ],
+  }));
+
+  if (release.issueCount === 0) {
+    return (
+      <EmptyState
+        header={`No work found for ${release.versionName}`}
+        description="Pick another version, leave the version empty to scan all open work, or load the demo data above."
+      />
+    );
+  }
+
+  return (
+    <Stack space="space.200">
+      <Card tone={release.verdict === 'READY' ? 'color.background.success' : release.verdict === 'CAUTION' ? 'color.background.warning' : 'color.background.danger'}>
+        <Stack space="space.100">
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Lozenge appearance={VERDICT_APPEARANCE[release.verdict] || 'default'} isBold>
+              {release.verdict}
+            </Lozenge>
+            <Heading as="h3">{release.versionName}</Heading>
+            <Badge appearance="default">{`min ${release.score} · avg ${release.averageScore}`}</Badge>
+          </Inline>
+          <Text>
+            <Strong>{release.headline}</Strong>
+          </Text>
+          {release.regressions?.length > 0 && (
+            <Text>{`Regressed since last check: ${release.regressions.join(', ')}`}</Text>
+          )}
+          {release.truncated && <Text>Only the first {release.issueCount} items were scanned.</Text>}
+        </Stack>
+      </Card>
+
+      <Inline space="space.200" shouldWrap>
+        {donutData.length > 0 && (
+          <Box xcss={xcss({ minWidth: '260px', flexGrow: 1 })}>
+            <DonutChart
+              data={donutData}
+              colorAccessor="verdict"
+              valueAccessor="count"
+              labelAccessor="verdict"
+              title="Verdicts"
+              subtitle={`${release.issueCount} item(s)`}
+              height={260}
+              showMarkLabels
+              hideMenu
+            />
+          </Box>
+        )}
+        {barData.length > 0 && (
+          <Box xcss={xcss({ minWidth: '320px', flexGrow: 2 })}>
+            <BarChart
+              data={barData}
+              xAccessor="issue"
+              yAccessor="score"
+              colorAccessor="verdict"
+              title="Score per item"
+              subtitle="Release is only as ready as its weakest item"
+              height={260}
+              hideMenu
+            />
+          </Box>
+        )}
+      </Inline>
+
+      {release.uniqueBlockers.length > 0 && (
+        <SectionMessage appearance="warning" title="Fix these first: shared blockers">
+          <Stack space="space.075">
+            {release.uniqueBlockers.slice(0, 5).map((b) => (
+              <Inline key={b.key} space="space.100" alignBlock="center" shouldWrap>
+                <Text>
+                  <Link href={b.browseUrl || `/browse/${b.key}`} openNewTab>
+                    {b.key}
+                  </Link>{' '}
+                  — {b.summary} · blocks {b.blocks.join(', ')}
+                </Text>
+                {b.isSecurity && <Lozenge appearance="removed">SECURITY / CVE</Lozenge>}
+              </Inline>
+            ))}
+          </Stack>
+        </SectionMessage>
+      )}
+
+      <DynamicTable
+        caption="Every item, worst first"
+        head={{
+          cells: [
+            { key: 'key', content: 'Key' },
+            { key: 'summary', content: 'Summary' },
+            { key: 'verdict', content: 'Verdict' },
+            { key: 'trend', content: 'Trend' },
+            { key: 'next', content: 'Next step' },
+          ],
+        }}
+        rows={rows}
+      />
+
+      {release.failedIssues.length > 0 && (
+        <SectionMessage appearance="information" title="Could not evaluate">
+          {release.failedIssues.map((f) => (
+            <Text key={f.issueKey}>{`${f.issueKey}: ${f.error}`}</Text>
+          ))}
+        </SectionMessage>
+      )}
+    </Stack>
+  );
+}
+
+function IssueResult({ result }) {
+  const plan = result.pathToReady?.plan || [];
+  return (
+    <Stack space="space.150">
+      <Inline space="space.100" alignBlock="center" shouldWrap>
+        <Lozenge appearance={VERDICT_APPEARANCE[result.verdict] || 'default'} isBold>
+          {`${result.verdict} ${result.score}/100`}
+        </Lozenge>
+        <Link href={`/browse/${result.issueKey}`} openNewTab>
+          {result.issueKey}
+        </Link>
+        <Text>
+          <Strong>{result.summary}</Strong>
+        </Text>
+        {result.trend?.previousScore != null && result.trend.delta !== 0 && (
+          <Lozenge appearance={result.trend.delta > 0 ? 'success' : 'removed'}>{result.trend.text}</Lozenge>
+        )}
+      </Inline>
+      <Stack space="space.075">
+        {result.gates.map((g) => (
+          <Inline key={g.id} space="space.100" alignBlock="start">
+            <Lozenge appearance={g.passed ? 'success' : 'removed'}>{g.passed ? 'PASS' : 'FAIL'}</Lozenge>
+            <Text>
+              <Strong>{g.label}:</Strong> {g.detail}
+            </Text>
+          </Inline>
+        ))}
+      </Stack>
+      {plan.length > 0 && result.verdict !== 'READY' && (
+        <SectionMessage appearance="discovery" title="Path to READY">
+          <Stack space="space.075">
+            {plan.map((step, idx) => (
+              <Text key={step.id}>{`${idx + 1}. ${step.title} → ${step.verdictAfter} ${step.scoreAfter}`}</Text>
+            ))}
+          </Stack>
+        </SectionMessage>
+      )}
+    </Stack>
+  );
+}
+
 const App = () => {
   const [statusData, setStatusData] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(null);
+
+  const [projectKey, setProjectKey] = useState('');
+  const [versions, setVersions] = useState(null);
+  const [versionName, setVersionName] = useState('');
+  const [release, setRelease] = useState(null);
+
   const [issueKey, setIssueKey] = useState('');
   const [result, setResult] = useState(null);
-  const [error, setError] = useState(null);
-  const [loading, setLoading] = useState(false);
+
+  const [demo, setDemo] = useState(null);
 
   const [policy, setPolicy] = useState({
     requireRunbook: true,
@@ -37,17 +279,22 @@ const App = () => {
     requireAssignee: true,
     checkDevActivity: true,
     gateBlockOnCaution: false,
+    autoCheckOnTransition: true,
     minReadyScore: '80',
   });
-
-  const [projectKey, setProjectKey] = useState('');
-  const [versions, setVersions] = useState([]);
-  const [versionName, setVersionName] = useState('');
-  const [release, setRelease] = useState(null);
-  const [releaseLoading, setReleaseLoading] = useState(false);
-  const [versionsLoading, setVersionsLoading] = useState(false);
-  const [savingPolicy, setSavingPolicy] = useState(false);
   const [policySaved, setPolicySaved] = useState(false);
+
+  const run = async (name, fn) => {
+    try {
+      setBusy(name);
+      setError(null);
+      await fn();
+    } catch (err) {
+      setError(err?.message || 'Something went wrong');
+    } finally {
+      setBusy(null);
+    }
+  };
 
   useEffect(() => {
     invoke('getStatus')
@@ -60,538 +307,315 @@ const App = () => {
             requireAssignee: Boolean(data.policy.requireAssignee),
             checkDevActivity: data.policy.checkDevActivity !== false,
             gateBlockOnCaution: Boolean(data.policy.gateBlockOnCaution),
+            autoCheckOnTransition: data.policy.autoCheckOnTransition !== false,
             minReadyScore: String(data.policy.minReadyScore ?? 80),
           });
         }
         const samples = Array.isArray(data?.sampleIssues) ? data.sampleIssues : [];
         if (samples.length > 0) {
-          const preferred = samples.find((s) => s.key === 'SHIP-1') || samples[0];
-          setIssueKey((prev) => prev || preferred.key);
-          setProjectKey((prev) => prev || String(preferred.key).split('-')[0]);
+          setIssueKey((prev) => prev || samples[0].key);
+          setProjectKey((prev) => prev || String(samples[0].key).split('-')[0]);
         }
       })
-      .catch((e) => setError(e?.message || 'Failed to load ShipGuard status'));
+      .catch((e) => setError(e?.message || 'Failed to load ShipGuard'));
   }, []);
 
-  const runEvaluation = async (keyToEvaluate) => {
-    const trimmed = String(keyToEvaluate || '').trim();
-    if (!trimmed) return;
-    try {
-      setLoading(true);
-      setError(null);
-      const res = await invoke('evaluateIssue', { issueKey: trimmed });
-      setResult(res);
-    } catch (err) {
-      setError(err?.message || 'Evaluation failed');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const runRelease = (name) =>
+    run('release', async () => {
+      const v = String(name ?? versionName).trim();
+      setVersionName(v);
+      setRelease(await invoke('evaluateRelease', { projectKey: projectKey.trim(), versionName: v }));
+    });
 
-  const handleEvaluate = () => runEvaluation(issueKey);
+  const loadVersions = () =>
+    run('versions', async () => {
+      const res = await invoke('listVersions', { projectKey: projectKey.trim() });
+      setVersions(Array.isArray(res?.versions) ? res.versions : []);
+    });
 
-  const handleQuickSelect = (selectedKey) => {
-    setIssueKey(selectedKey);
-    runEvaluation(selectedKey);
-  };
+  const runIssue = (key) =>
+    run('issue', async () => {
+      const k = String(key ?? issueKey).trim();
+      setIssueKey(k);
+      setResult(await invoke('evaluateIssue', { issueKey: k }));
+    });
 
-  const updatePolicyField = (updater) => {
-    setPolicySaved(false);
-    setError(null);
-    setPolicy(updater);
-  };
+  const seedDemo = () =>
+    run('demo', async () => {
+      const res = await invoke('seedDemo', { projectKey: projectKey.trim() });
+      setDemo(res);
+      const v = res.version || '';
+      setVersionName(v);
+      setRelease(await invoke('evaluateRelease', { projectKey: projectKey.trim(), versionName: v }));
+    });
 
-  const handleSavePolicy = async () => {
-    const rawScore = String(policy.minReadyScore ?? '').trim();
-    const numericScore = Number(rawScore);
-    if (
-      rawScore === '' ||
-      !Number.isFinite(numericScore) ||
-      numericScore < 0 ||
-      numericScore > 100
-    ) {
-      setPolicySaved(false);
-      setError('Minimum READY Score must be a number between 0 and 100.');
-      return;
-    }
-
-    try {
-      setSavingPolicy(true);
-      setPolicySaved(false);
-      setError(null);
-      const saved = await invoke('savePolicy', {
-        requireRunbook: policy.requireRunbook,
-        hardBlockSecurity: policy.hardBlockSecurity,
-        requireAssignee: policy.requireAssignee,
-        checkDevActivity: policy.checkDevActivity,
-        gateBlockOnCaution: policy.gateBlockOnCaution,
-        minReadyScore: Math.round(numericScore),
-      });
+  const savePolicy = () =>
+    run('policy', async () => {
+      const n = Number(String(policy.minReadyScore).trim());
+      if (!Number.isFinite(n) || n < 0 || n > 100) {
+        throw new Error('Minimum READY score must be a number between 0 and 100.');
+      }
+      const saved = await invoke('savePolicy', { ...policy, minReadyScore: Math.round(n) });
       setPolicy({
         requireRunbook: saved.requireRunbook,
         hardBlockSecurity: saved.hardBlockSecurity,
         requireAssignee: saved.requireAssignee,
         checkDevActivity: saved.checkDevActivity !== false,
         gateBlockOnCaution: Boolean(saved.gateBlockOnCaution),
+        autoCheckOnTransition: saved.autoCheckOnTransition !== false,
         minReadyScore: String(saved.minReadyScore),
       });
       setPolicySaved(true);
-    } catch (err) {
-      setError(err?.message || 'Failed to save policy');
-    } finally {
-      setSavingPolicy(false);
-    }
+    });
+
+  const togglePolicy = (field) => {
+    setPolicySaved(false);
+    setPolicy((p) => ({ ...p, [field]: !p[field] }));
   };
 
-  const loadVersions = async () => {
-    const key = projectKey.trim();
-    if (!key) return;
-    try {
-      setVersionsLoading(true);
-      setError(null);
-      const res = await invoke('listVersions', { projectKey: key });
-      const list = Array.isArray(res?.versions) ? res.versions : [];
-      setVersions(list);
-      if (list.length > 0) {
-        setVersionName((prev) => prev || list[0].name);
-      }
-    } catch (err) {
-      setError(err?.message || 'Failed to load versions');
-    } finally {
-      setVersionsLoading(false);
-    }
-  };
-
-  const runRelease = async (name) => {
-    const v = String(name ?? versionName).trim();
-    if (!projectKey.trim() || !v) return;
-    try {
-      setVersionName(v);
-      setReleaseLoading(true);
-      setError(null);
-      const res = await invoke('evaluateRelease', { projectKey: projectKey.trim(), versionName: v });
-      setRelease(res);
-    } catch (err) {
-      setError(err?.message || 'Release evaluation failed');
-    } finally {
-      setReleaseLoading(false);
-    }
-  };
-
-  const policyControlsDisabled = !statusData || statusData.isAdmin === false;
-  const showNonAdminNotice = Boolean(statusData && statusData.isAdmin === false);
-  const sampleIssues = Array.isArray(statusData?.sampleIssues) ? statusData.sampleIssues : [];
+  const policyLocked = !statusData || statusData.isAdmin === false;
+  const samples = Array.isArray(statusData?.sampleIssues) ? statusData.sampleIssues : [];
+  const tools = Array.isArray(statusData?.mcpTools) ? statusData.mcpTools : [];
 
   return (
     <Stack space="space.300">
-      <Stack space="space.100">
-        <Heading as="h2">ShipGuard MCP — Release & Security Readiness</Heading>
-        <Text>
-          Deterministic pre-deploy gates across Jira blockers, Confluence runbooks, Teamwork Graph
-          PRs/deployments, workflow release gating, and Rovo — exposed via <Strong>rovo:mcp</Strong>.
-        </Text>
-      </Stack>
-
-      {!statusData ? (
-        <Inline space="space.100" alignBlock="center">
-          <Spinner size="small" />
-          <Text>Loading ShipGuard configuration and recent issues...</Text>
-        </Inline>
-      ) : (
+      <Box padding="space.300" backgroundColor="color.background.brand.bold" xcss={heroStyle}>
         <Stack space="space.100">
-          <Heading as="h3">Exposed MCP Tools</Heading>
-          {statusData.mcpTools.map((tool) => (
-            <Inline key={tool.key} space="space.100" alignBlock="center">
-              <Badge appearance="primary">MCP</Badge>
-              <Text>
-                <Strong>{tool.name}</Strong> ({tool.key}) — {tool.description}
-              </Text>
-            </Inline>
-          ))}
-        </Stack>
-      )}
-
-      <Box>
-        <Stack space="space.150">
-          <Heading as="h3">Release Policy Settings (Persisted in Forge KVS)</Heading>
-          <Inline space="space.100" alignBlock="center">
-            <Toggle
-              id="toggle-runbook"
-              isChecked={policy.requireRunbook}
-              isDisabled={policyControlsDisabled}
-              onChange={() =>
-                updatePolicyField((p) => ({ ...p, requireRunbook: !p.requireRunbook }))
-              }
-            />
-            <Label labelFor="toggle-runbook">
-              Require Confluence Rollback Runbook (-15 pts if missing, -10 pts if unmatched)
-            </Label>
-          </Inline>
-          <Inline space="space.100" alignBlock="center">
-            <Toggle
-              id="toggle-security"
-              isChecked={policy.hardBlockSecurity}
-              isDisabled={policyControlsDisabled}
-              onChange={() =>
-                updatePolicyField((p) => ({ ...p, hardBlockSecurity: !p.hardBlockSecurity }))
-              }
-            />
-            <Label labelFor="toggle-security">
-              Hard-Block Release on Unresolved Security/CVE Blockers
-            </Label>
-          </Inline>
-          <Inline space="space.100" alignBlock="center">
-            <Toggle
-              id="toggle-assignee"
-              isChecked={policy.requireAssignee}
-              isDisabled={policyControlsDisabled}
-              onChange={() =>
-                updatePolicyField((p) => ({ ...p, requireAssignee: !p.requireAssignee }))
-              }
-            />
-            <Label labelFor="toggle-assignee">
-              Require Release Owner Assignee (-10 pts if unassigned)
-            </Label>
-          </Inline>
-          <Inline space="space.100" alignBlock="center">
-            <Toggle
-              id="toggle-devactivity"
-              isChecked={policy.checkDevActivity}
-              isDisabled={policyControlsDisabled}
-              onChange={() =>
-                updatePolicyField((p) => ({ ...p, checkDevActivity: !p.checkDevActivity }))
-              }
-            />
-            <Label labelFor="toggle-devactivity">
-              Score Teamwork Graph PRs and deployments (unapproved PRs, failed deploys; up to -30 pts)
-            </Label>
-          </Inline>
-          <Inline space="space.100" alignBlock="center">
-            <Toggle
-              id="toggle-strictgate"
-              isChecked={policy.gateBlockOnCaution}
-              isDisabled={policyControlsDisabled}
-              onChange={() =>
-                updatePolicyField((p) => ({ ...p, gateBlockOnCaution: !p.gateBlockOnCaution }))
-              }
-            />
-            <Label labelFor="toggle-strictgate">
-              Strict workflow gate: ShipGuard Release Gate also blocks CAUTION transitions
-            </Label>
-          </Inline>
-          <Stack space="space.050">
-            <Label labelFor="min-score-input">Minimum READY Score (0–100)</Label>
-            <Inline space="space.100" alignBlock="center">
-              <Textfield
-                id="min-score-input"
-                isDisabled={policyControlsDisabled}
-                value={policy.minReadyScore}
-                onChange={(e) =>
-                  updatePolicyField((p) => ({ ...p, minReadyScore: e.target.value }))
-                }
-              />
-              <Button
-                appearance="primary"
-                isDisabled={policyControlsDisabled || savingPolicy}
-                onClick={handleSavePolicy}
-              >
-                {savingPolicy ? 'Saving...' : 'Save Policy'}
-              </Button>
-            </Inline>
-            {showNonAdminNotice && (
-              <Text>Jira Administrator permission is required to modify global policy settings.</Text>
-            )}
-          </Stack>
-          {policySaved && (
-            <SectionMessage appearance="confirmation" title="Policy Saved">
-              <Text>New policy settings are active for both Jira UI and MCP tools.</Text>
-            </SectionMessage>
-          )}
+          <Heading as="h2" color="color.text.inverse">
+            ShipGuard — know if it's safe to ship
+          </Heading>
+          <Text color="color.text.inverse">
+            One verdict from Jira blockers, CVE risk, Confluence runbooks and Teamwork Graph PRs and
+            deployments. It enforces the verdict in your workflow, shows the shortest path to READY, and
+            works inside Rovo agents and IDEs over MCP.
+          </Text>
         </Stack>
       </Box>
 
-      <Stack space="space.150">
-        <Heading as="h3">Release Go/No-Go (Fix Version Roll-up)</Heading>
-        <Text>
-          A release is only as ready as its weakest issue. ShipGuard scores every issue in the fix
-          version and surfaces the shared blockers that unblock the most work.
-        </Text>
-        <Inline space="space.100" alignBlock="end">
-          <Stack space="space.050">
-            <Label labelFor="project-key-input">Project Key</Label>
-            <Textfield
-              id="project-key-input"
-              value={projectKey}
-              onChange={(e) => setProjectKey(e.target.value)}
-              placeholder="e.g. SHIP"
-            />
-          </Stack>
-          <Button
-            appearance="default"
-            isDisabled={versionsLoading || !projectKey.trim()}
-            onClick={loadVersions}
-          >
-            {versionsLoading ? 'Loading...' : 'Load Versions'}
-          </Button>
-          <Stack space="space.050">
-            <Label labelFor="version-input">Fix Version</Label>
-            <Textfield
-              id="version-input"
-              value={versionName}
-              onChange={(e) => setVersionName(e.target.value)}
-              placeholder="e.g. v1.2"
-            />
-          </Stack>
-          <Button
-            appearance="primary"
-            isDisabled={releaseLoading || !projectKey.trim() || !versionName.trim()}
-            onClick={() => runRelease()}
-          >
-            {releaseLoading ? 'Evaluating...' : 'Evaluate Release'}
-          </Button>
-        </Inline>
-        {versions.length > 0 && (
-          <Inline space="space.075" alignBlock="center">
-            <Text>Versions:</Text>
-            {versions.slice(0, 8).map((v) => (
-              <Button
-                key={v.id}
-                appearance="subtle"
-                isDisabled={releaseLoading}
-                onClick={() => runRelease(v.name)}
-              >
-                {v.released ? `${v.name} (released)` : v.name}
-              </Button>
-            ))}
-          </Inline>
-        )}
-        {release && (
-          <Stack space="space.100">
-            <Inline space="space.100" alignBlock="center">
-              <Lozenge appearance={VERDICT_APPEARANCE[release.verdict] || 'default'} isBold>
-                {release.verdict} (min {release.score}/100 · avg {release.averageScore})
-              </Lozenge>
-              <Text>
-                <Strong>{release.headline}</Strong>
-              </Text>
-            </Inline>
-            <Inline space="space.100">
-              <Badge appearance="added">{`${release.counts.READY} ready`}</Badge>
-              <Badge appearance="primary">{`${release.counts.CAUTION} caution`}</Badge>
-              <Badge appearance="removed">{`${release.counts.BLOCKED} blocked`}</Badge>
-              {release.securityRiskCount > 0 && (
-                <Badge appearance="important">{`${release.securityRiskCount} security`}</Badge>
-              )}
-            </Inline>
-            {release.truncated && (
-              <Text>Showing the first {release.issueCount} issues of this version.</Text>
-            )}
-            {release.uniqueBlockers.length > 0 && (
-              <SectionMessage appearance="warning" title="Fix these first (shared blockers)">
-                <Stack space="space.075">
-                  {release.uniqueBlockers.slice(0, 5).map((b) => (
-                    <Inline key={b.key} space="space.100" alignBlock="center">
-                      <Text>
-                        <Link href={b.browseUrl || `/browse/${b.key}`} openNewTab>
-                          {b.key}
-                        </Link>{' '}
-                        ({b.status}) — {b.summary} · blocks {b.blocks.join(', ')}
-                      </Text>
-                      {b.isSecurity && <Lozenge appearance="removed">SECURITY / CVE</Lozenge>}
-                    </Inline>
-                  ))}
-                </Stack>
-              </SectionMessage>
-            )}
-            <Stack space="space.050">
-              {release.issues.map((it) => (
-                <Inline key={it.issueKey} space="space.100" alignBlock="center">
-                  <Lozenge appearance={VERDICT_APPEARANCE[it.verdict] || 'default'}>
-                    {it.verdict} {it.score}
-                  </Lozenge>
-                  <Text>
-                    <Link href={`/browse/${it.issueKey}`} openNewTab>
-                      {it.issueKey}
-                    </Link>{' '}
-                    — {it.summary}
-                  </Text>
-                </Inline>
-              ))}
-              {release.failedIssues.map((f) => (
-                <Text key={f.issueKey}>
-                  {f.issueKey}: could not evaluate ({f.error})
-                </Text>
-              ))}
-            </Stack>
-          </Stack>
-        )}
-      </Stack>
-
-      <Stack space="space.100">
-        <Heading as="h3">Live Readiness Check</Heading>
-        <Label labelFor="issue-key-input">Jira Issue Key</Label>
-        <Inline space="space.100" alignBlock="center">
-          <Textfield
-            id="issue-key-input"
-            value={issueKey}
-            onChange={(e) => setIssueKey(e.target.value)}
-            placeholder="e.g. PROJ-1"
-          />
-          <Button
-            appearance="primary"
-            isDisabled={loading || !issueKey.trim()}
-            onClick={handleEvaluate}
-          >
-            {loading ? 'Checking...' : 'Evaluate Issue'}
-          </Button>
-        </Inline>
-        {sampleIssues.length > 0 && (
-          <Inline space="space.075" alignBlock="center">
-            <Text>Quick pick:</Text>
-            {sampleIssues.map((item) => (
-              <Button
-                key={item.key}
-                appearance="subtle"
-                isDisabled={loading}
-                onClick={() => handleQuickSelect(item.key)}
-              >
-                {item.key}
-              </Button>
-            ))}
-          </Inline>
-        )}
-      </Stack>
-
       {error && (
-        <SectionMessage appearance="error" title="Error">
+        <SectionMessage appearance="error" title="ShipGuard error">
           <Text>{error}</Text>
         </SectionMessage>
       )}
 
-      {result && (
+      <Card tone="color.background.discovery">
         <Stack space="space.150">
-          <Inline space="space.100" alignBlock="center">
-            <Text>
-              <Link href={`/browse/${result.issueKey}`} openNewTab>
-                {result.issueKey}
-              </Link>
-            </Text>
-            <Heading as="h4">{result.summary}</Heading>
-            <Lozenge appearance={VERDICT_APPEARANCE[result.verdict] || 'default'} isBold>
-              {result.verdict} ({result.score}/100)
-            </Lozenge>
-          </Inline>
-
-          <Stack space="space.075">
-            {result.gates.map((g) => (
-              <Inline key={g.id} space="space.100" alignBlock="center">
-                <Lozenge appearance={g.passed ? 'success' : 'removed'}>
-                  {g.passed ? 'PASS' : 'FAIL'}
-                </Lozenge>
-                <Text>
-                  <Strong>{g.label}:</Strong> {g.detail}
-                </Text>
-              </Inline>
-            ))}
-          </Stack>
-
-          {result.blockers.length > 0 && (
-            <SectionMessage appearance="warning" title="Unresolved Blockers">
-              <Stack space="space.075">
-                {result.blockers.map((b) => (
-                  <Inline key={b.key} space="space.100" alignBlock="center">
-                    <Text>
-                      <Link href={b.browseUrl || `/browse/${b.key}`} openNewTab>
-                        {b.key}
-                      </Link>{' '}
-                      ({b.status}) — {b.summary}
-                    </Text>
-                    {b.isSecurity && <Lozenge appearance="removed">SECURITY / CVE</Lozenge>}
-                  </Inline>
-                ))}
-              </Stack>
-            </SectionMessage>
-          )}
-
-          {result.devActivity?.status === 'connected' && (
+          <Heading as="h4">Try it in 30 seconds</Heading>
+          <Text>
+            Load a realistic demo into a project: a BLOCKED release with a CVE blocker, a CAUTION release
+            sharing a database blocker, a READY release and a fix version. Then open the release radar,
+            any demo issue, or ask the Rovo agents about it.
+          </Text>
+          <Inline space="space.100" alignBlock="end" shouldWrap>
             <Stack space="space.050">
-              <Heading as="h4">Code & Deployments (Teamwork Graph)</Heading>
-              {result.devActivity.pullRequests.map((pr) => (
-                <Inline key={`pr-${pr.id}`} space="space.100" alignBlock="center">
-                  <Lozenge
-                    appearance={
-                      pr.selfApprovedOnly ||
-                      (pr.approvals === 0 && ['OPEN', 'DRAFT', 'MERGED'].includes(pr.status))
-                        ? 'removed'
-                        : 'success'
-                    }
-                  >
-                    PR {pr.status}
-                  </Lozenge>
-                  <Text>
-                    {pr.url ? (
-                      <Link href={pr.url} openNewTab>
-                        {pr.id}
-                      </Link>
-                    ) : (
-                      pr.id
-                    )}{' '}
-                    — {pr.title} ({pr.approvals} independent approval{pr.approvals === 1 ? '' : 's'})
-                  </Text>
-                </Inline>
-              ))}
-              {result.devActivity.deployments.map((d) => (
-                <Inline key={`dep-${d.environment}`} space="space.100" alignBlock="center">
-                  <Lozenge
-                    appearance={
-                      d.state === 'SUCCESSFUL'
-                        ? 'success'
-                        : ['FAILED', 'ROLLED_BACK', 'CANCELLED'].includes(d.state)
-                        ? 'removed'
-                        : 'inprogress'
-                    }
-                  >
-                    {d.state}
-                  </Lozenge>
-                  <Text>
-                    Deploy to{' '}
-                    {d.url ? (
-                      <Link href={d.url} openNewTab>
-                        <Strong>{d.environment}</Strong>
-                      </Link>
-                    ) : (
-                      <Strong>{d.environment}</Strong>
-                    )}
-                    {d.lastUpdatedAt ? ` · ${d.lastUpdatedAt}` : ''}
-                  </Text>
-                </Inline>
-              ))}
+              <Label labelFor="demo-project">Project key</Label>
+              <Textfield
+                id="demo-project"
+                value={projectKey}
+                onChange={(e) => setProjectKey(e.target.value.toUpperCase())}
+                placeholder="e.g. KAN"
+              />
             </Stack>
-          )}
-
-          {result.runbooks.length > 0 && (
+            <Button appearance="discovery" isDisabled={busy != null || !projectKey.trim()} onClick={seedDemo}>
+              {busy === 'demo' ? 'Creating demo…' : 'Load demo data'}
+            </Button>
+          </Inline>
+          {demo && (
             <Stack space="space.050">
-              <Heading as="h4">Confluence Runbooks</Heading>
-              {result.runbooks.map((rb) => (
-                <Inline key={rb.id} space="space.100" alignBlock="center">
-                  <Badge appearance={rb.relevance > 0 ? 'added' : 'default'}>
-                    {rb.relevance > 0 ? 'MATCH' : 'SITE DOC'}
-                  </Badge>
-                  {rb.webUrl ? (
-                    <Text>
-                      <Link href={rb.webUrl} openNewTab>
-                        {rb.title}
-                      </Link>
-                    </Text>
-                  ) : (
-                    <Text>{rb.title}</Text>
-                  )}
-                </Inline>
+              <Text>
+                <Strong>{demo.message}</Strong>
+              </Text>
+              {(demo.issues || []).map((i) => (
+                <Text key={i.key}>
+                  <Link href={`/browse/${i.key}`} openNewTab>
+                    {i.key}
+                  </Link>
+                  {i.role ? ` — ${i.role}` : i.summary ? ` — ${i.summary}` : ''}
+                </Text>
               ))}
+              {demo.versionNote && <Text>{demo.versionNote}</Text>}
             </Stack>
           )}
         </Stack>
-      )}
+      </Card>
+
+      <Tabs id="shipguard-global-tabs">
+        <TabList>
+          <Tab>Release radar</Tab>
+          <Tab>Issue check</Tab>
+          <Tab>Policy</Tab>
+          <Tab>Agents &amp; MCP</Tab>
+        </TabList>
+
+        <TabPanel>
+          <Box paddingBlock="space.200">
+            <Stack space="space.200">
+              <Text>
+                Score a whole fix version, or leave the version empty to scan all open work in the
+                project. The release is only as ready as its weakest item.
+              </Text>
+              <Inline space="space.100" alignBlock="end" shouldWrap>
+                <Stack space="space.050">
+                  <Label labelFor="project-key">Project key</Label>
+                  <Textfield
+                    id="project-key"
+                    value={projectKey}
+                    onChange={(e) => setProjectKey(e.target.value.toUpperCase())}
+                    placeholder="e.g. KAN"
+                  />
+                </Stack>
+                <Stack space="space.050">
+                  <Label labelFor="version-name">Fix version (optional)</Label>
+                  <Textfield
+                    id="version-name"
+                    value={versionName}
+                    onChange={(e) => setVersionName(e.target.value)}
+                    placeholder="Empty = all open work"
+                  />
+                </Stack>
+                <Button appearance="subtle" isDisabled={busy != null || !projectKey.trim()} onClick={loadVersions}>
+                  {busy === 'versions' ? 'Loading…' : 'Load versions'}
+                </Button>
+                <Button appearance="primary" isDisabled={busy != null || !projectKey.trim()} onClick={() => runRelease()}>
+                  {busy === 'release' ? 'Scoring…' : 'Run release check'}
+                </Button>
+              </Inline>
+              {versions && versions.length === 0 && (
+                <Text>{`No fix versions in ${projectKey}. Leave the version empty to scan all open work.`}</Text>
+              )}
+              {versions && versions.length > 0 && (
+                <Inline space="space.075" alignBlock="center" shouldWrap>
+                  <Text>Versions:</Text>
+                  {versions.slice(0, 8).map((v) => (
+                    <Button key={v.id} appearance="subtle" isDisabled={busy != null} onClick={() => runRelease(v.name)}>
+                      {v.released ? `${v.name} (released)` : v.name}
+                    </Button>
+                  ))}
+                </Inline>
+              )}
+              {busy === 'release' && (
+                <Inline space="space.100" alignBlock="center">
+                  <Spinner size="small" />
+                  <Text>Scoring every item…</Text>
+                </Inline>
+              )}
+              {release && busy !== 'release' && <ReleaseResult release={release} />}
+            </Stack>
+          </Box>
+        </TabPanel>
+
+        <TabPanel>
+          <Box paddingBlock="space.200">
+            <Stack space="space.200">
+              <Inline space="space.100" alignBlock="end" shouldWrap>
+                <Stack space="space.050">
+                  <Label labelFor="issue-key">Jira issue key</Label>
+                  <Textfield
+                    id="issue-key"
+                    value={issueKey}
+                    onChange={(e) => setIssueKey(e.target.value.toUpperCase())}
+                    placeholder="e.g. KAN-1"
+                  />
+                </Stack>
+                <Button appearance="primary" isDisabled={busy != null || !issueKey.trim()} onClick={() => runIssue()}>
+                  {busy === 'issue' ? 'Checking…' : 'Check issue'}
+                </Button>
+              </Inline>
+              {samples.length > 0 && (
+                <Inline space="space.075" alignBlock="center" shouldWrap>
+                  <Text>Recent:</Text>
+                  {samples.map((s) => (
+                    <Button key={s.key} appearance="subtle" isDisabled={busy != null} onClick={() => runIssue(s.key)}>
+                      {s.key}
+                    </Button>
+                  ))}
+                </Inline>
+              )}
+              {result && <IssueResult result={result} />}
+            </Stack>
+          </Box>
+        </TabPanel>
+
+        <TabPanel>
+          <Box paddingBlock="space.200">
+            <Stack space="space.150">
+              {statusData?.isAdmin === false && (
+                <SectionMessage appearance="information" title="Read only">
+                  <Text>Only Jira administrators can change the release policy.</Text>
+                </SectionMessage>
+              )}
+              <PolicyToggle id="p-runbook" label="Require a Confluence rollback runbook (-15 if missing, -10 if unmatched)" checked={policy.requireRunbook} disabled={policyLocked} onToggle={() => togglePolicy('requireRunbook')} />
+              <PolicyToggle id="p-security" label="Hard-block releases with unresolved security/CVE blockers" checked={policy.hardBlockSecurity} disabled={policyLocked} onToggle={() => togglePolicy('hardBlockSecurity')} />
+              <PolicyToggle id="p-owner" label="Require a release owner (-10 if unassigned)" checked={policy.requireAssignee} disabled={policyLocked} onToggle={() => togglePolicy('requireAssignee')} />
+              <PolicyToggle id="p-dev" label="Score Teamwork Graph PRs and deployments (up to -30)" checked={policy.checkDevActivity} disabled={policyLocked} onToggle={() => togglePolicy('checkDevActivity')} />
+              <PolicyToggle id="p-auto" label="Automatic check: comment when an issue moves to Ready/Review/Deploy/Done while not READY" checked={policy.autoCheckOnTransition} disabled={policyLocked} onToggle={() => togglePolicy('autoCheckOnTransition')} />
+              <PolicyToggle id="p-strict" label="Strict workflow gate: the ShipGuard Release Gate also blocks CAUTION" checked={policy.gateBlockOnCaution} disabled={policyLocked} onToggle={() => togglePolicy('gateBlockOnCaution')} />
+              <Inline space="space.100" alignBlock="end">
+                <Stack space="space.050">
+                  <Label labelFor="p-min">Minimum READY score (0–100)</Label>
+                  <Textfield
+                    id="p-min"
+                    value={policy.minReadyScore}
+                    isDisabled={policyLocked}
+                    onChange={(e) => {
+                      setPolicySaved(false);
+                      setPolicy((p) => ({ ...p, minReadyScore: e.target.value }));
+                    }}
+                  />
+                </Stack>
+                <Button appearance="primary" isDisabled={policyLocked || busy != null} onClick={savePolicy}>
+                  {busy === 'policy' ? 'Saving…' : 'Save policy'}
+                </Button>
+              </Inline>
+              {policySaved && (
+                <SectionMessage appearance="confirmation" title="Policy saved">
+                  <Text>The new rules apply to the issue panel, release checks, the workflow gate, the automatic check and all agents.</Text>
+                </SectionMessage>
+              )}
+            </Stack>
+          </Box>
+        </TabPanel>
+
+        <TabPanel>
+          <Box paddingBlock="space.200">
+            <Stack space="space.200">
+              <Inline space="space.200" shouldWrap>
+                {AGENTS.map((a) => (
+                  <Box key={a.name} xcss={xcss({ minWidth: '280px', flexGrow: 1, flexBasis: '0' })}>
+                    <Card>
+                      <Stack space="space.100">
+                        <Inline space="space.100" alignBlock="center">
+                          <Badge appearance="primary">Rovo agent</Badge>
+                          <Heading as="h4">{a.name}</Heading>
+                        </Inline>
+                        <Text>{a.text}</Text>
+                        <Text>
+                          <Strong>Try:</Strong> {a.ask}
+                        </Text>
+                      </Stack>
+                    </Card>
+                  </Box>
+                ))}
+              </Inline>
+              <Stack space="space.100">
+                <Heading as="h4">{`MCP server: ${tools.length} tools`}</Heading>
+                <Text>
+                  Shared by both agents, the reusable pre-deploy-check skill, and any MCP client (Rovo
+                  Studio → Tools → Connected apps → shipguard-mcp, or an IDE agent).
+                </Text>
+                {tools.map((tool) => (
+                  <Inline key={tool.key} space="space.100" alignBlock="start">
+                    <Badge appearance="added">MCP</Badge>
+                    <Text>
+                      <Strong>{tool.name}</Strong> ({tool.key}) — {tool.description}
+                    </Text>
+                  </Inline>
+                ))}
+              </Stack>
+            </Stack>
+          </Box>
+        </TabPanel>
+      </Tabs>
     </Stack>
   );
 };

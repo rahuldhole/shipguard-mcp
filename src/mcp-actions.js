@@ -100,3 +100,35 @@ export async function createRemediationTasksAction(payload, context) {
     actor: payload?.actor || 'MCP Agent',
   });
 }
+
+/**
+ * MCP Tool 7: What-if "path to READY": every fix ranked by points recovered, plus the
+ * shortest plan that turns this issue READY, and the score trend (regression detection).
+ */
+export async function getPathToReady(payload, context) {
+  const r = await evaluateIssueReadiness(issueKeyFrom(payload, context), {
+    cloudId: cloudIdFrom(payload, context),
+    historySource: 'agent',
+  });
+  return {
+    issueKey: r.issueKey,
+    summary: r.summary,
+    verdict: r.verdict,
+    score: r.score,
+    pathToReady: r.pathToReady,
+    trend: r.trend,
+    failingGates: r.gates.filter((g) => !g.passed),
+  };
+}
+
+/**
+ * MCP Tool 8: Project risk radar: score every open work item in a project (no fix version
+ * needed), worst first, with shared blockers ranked by how many items they block.
+ */
+export async function getProjectRiskRadar(payload, context) {
+  return evaluateReleaseReadiness({
+    projectKey: payload?.projectKey,
+    versionName: '',
+    cloudId: cloudIdFrom(payload, context),
+  });
+}

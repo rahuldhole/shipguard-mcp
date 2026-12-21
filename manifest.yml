@@ -37,6 +37,7 @@ modules:
         - Is this issue safe to deploy?
         - What is blocking this release from shipping?
         - Roll up readiness for our next fix version
+        - What is the fastest path to READY for this issue?
         - Create tasks to fix the failing gates
       actions:
         - get-release-readiness
@@ -44,6 +45,30 @@ modules:
         - get-version-readiness
         - create-remediation-tasks
         - record-deploy-check
+        - post-readiness-comment
+        - get-path-to-ready
+        - get-project-risk-radar
+      skills:
+        - pre-deploy-check
+    - key: shipguard-security-sentinel
+      name: ShipGuard Security Sentinel
+      description: >-
+        Release security triage: finds unresolved CVE and security blockers across a
+        project, ranks them by how many releases they hold up, and turns them into tasks.
+      icon: resource:icons;shipguard-icon.svg
+      prompt: resource:prompts;security-sentinel.txt
+      followUpPrompt: >-
+        Offer the single security fix that would unblock the most releases, as a short
+        yes/no question.
+      conversationStarters:
+        - Which security issues are blocking our releases?
+        - Scan this project for CVE risk before we ship
+        - Which single fix unblocks the most work?
+      actions:
+        - get-project-risk-radar
+        - check-security-blockers
+        - get-path-to-ready
+        - create-remediation-tasks
         - post-readiness-comment
       skills:
         - pre-deploy-check
@@ -59,6 +84,8 @@ modules:
           - create-remediation-tasks
           - record-deploy-check
           - post-readiness-comment
+          - get-path-to-ready
+          - get-project-risk-radar
   rovo:mcp:
     - key: shipguard-mcp-server
       name: ShipGuard MCP
@@ -69,6 +96,20 @@ modules:
         - create-remediation-tasks
         - record-deploy-check
         - post-readiness-comment
+        - get-path-to-ready
+        - get-project-risk-radar
+  trigger:
+    - key: shipguard-auto-check
+      function: auto-check
+      events:
+        - avi:jira:updated:issue
+      filter:
+        ignoreSelf: true
+  webtrigger:
+    - key: telegram-webhook
+      function: telegram-bot
+      response:
+        type: dynamic
   action:
     - key: get-release-readiness
       name: Get release readiness
@@ -176,6 +217,34 @@ modules:
           type: string
           required: false
           description: Optional agent or user name to attribute in the comment.
+    - key: get-path-to-ready
+      name: Get path to READY
+      function: mcp-path-to-ready
+      actionVerb: GET
+      description: >-
+        What-if simulation for a Jira issue: ranks every fix by the readiness points
+        it recovers and returns the shortest plan that makes the issue READY, plus the
+        score trend since earlier checks.
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          required: true
+          description: Jira issue key to plan for, such as SHIP-1.
+    - key: get-project-risk-radar
+      name: Get project risk radar
+      function: mcp-project-radar
+      actionVerb: GET
+      description: >-
+        Scores every open work item in a Jira project without needing a fix version,
+        worst first, and ranks shared blockers (security first) by how many items
+        they block.
+      inputs:
+        projectKey:
+          title: Jira Project Key
+          type: string
+          required: true
+          description: Jira project key, such as KAN.
   function:
     - key: resolver
       handler: jira-global-page.handler
@@ -195,6 +264,14 @@ modules:
       handler: mcp-actions.createRemediationTasksAction
     - key: workflow-gate
       handler: workflow-gate.validate
+    - key: mcp-path-to-ready
+      handler: mcp-actions.getPathToReady
+    - key: mcp-project-radar
+      handler: mcp-actions.getProjectRiskRadar
+    - key: auto-check
+      handler: auto-check.run
+    - key: telegram-bot
+      handler: telegram-bot.handler
 resources:
   - key: main-ui-kit
     path: src/frontend/main-ui-kit
@@ -216,6 +293,10 @@ permissions:
     - read:graph:pull-request:external
     - read:graph:deployment:external
     - read:graph:user:atlassian
+  external:
+    fetch:
+      backend:
+        - address: api.telegram.org
 app:
   runtime:
     name: nodejs26.x

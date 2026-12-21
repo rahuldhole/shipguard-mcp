@@ -8,10 +8,21 @@ import {
   listProjectVersions,
   savePolicyConfig,
 } from './readiness-engine';
+import { createDemoData } from './demo-data';
 
 const resolver = new Resolver();
 
 export const MCP_TOOLS = [
+  {
+    key: 'get-path-to-ready',
+    name: 'Get Path to READY',
+    description: 'What-if simulation: every fix ranked by points recovered, plus the shortest plan to READY and the score trend.',
+  },
+  {
+    key: 'get-project-risk-radar',
+    name: 'Get Project Risk Radar',
+    description: 'Scores all open work in a project (no fix version needed) and ranks shared blockers.',
+  },
   {
     key: 'get-release-readiness',
     name: 'Get Release Readiness',
@@ -77,6 +88,10 @@ resolver.define('evaluateRelease', async (req) => {
     versionName: req?.payload?.versionName,
     cloudId: req?.context?.cloudId,
   });
+});
+
+resolver.define('seedDemo', async (req) => {
+  return createDemoData({ projectKey: req?.payload?.projectKey });
 });
 
 resolver.define('savePolicy', async (req) => {
