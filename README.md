@@ -32,6 +32,64 @@
 
 ---
 
+<p align="center">
+  <img src="https://img.shields.io/badge/version-2.5-0052CC?style=flat-square" alt="Version 2.5" />
+  <img src="https://img.shields.io/badge/tests-27%20passing-36B37E?style=flat-square" alt="27 tests passing" />
+  <img src="https://img.shields.io/badge/MCP%20tools-8-6554C0?style=flat-square" alt="8 MCP tools" />
+  <img src="https://img.shields.io/badge/Rovo%20agents-2-FF5630?style=flat-square" alt="2 Rovo agents" />
+  <img src="https://img.shields.io/badge/Teamwork%20Graph-PRs%20%2B%20deploys-00B8D9?style=flat-square" alt="Teamwork Graph" />
+  <img src="https://img.shields.io/badge/Telegram-bot-26A5E4?style=flat-square&logo=telegram&logoColor=white" alt="Telegram bot" />
+</p>
+
+## 🧭 ShipGuard at a glance
+
+> **One question before every deploy:** *is this safe to ship, and if not, what must happen first?*
+
+| | Feature | What you get |
+| :---: | :--- | :--- |
+| 🎯 | **Ship confidence score** | `0–100` + 🟢 READY / 🟡 CAUTION / 🔴 BLOCKED from Jira, Confluence and Teamwork Graph |
+| 🧮 | **Path to READY** | Every fix ranked by points recovered, plus the shortest plan to READY |
+| 📈 | **Score history** | Trend chart and regression alerts |
+| 🛰️ | **Release radar** | Go/no-go for a fix version or a whole project, with charts |
+| 🧪 | **Load demo data** | One click builds a full BLOCKED / CAUTION / READY scenario |
+| 🚦 | **Workflow gate** | Jira refuses to move a BLOCKED issue through a release transition |
+| 🔔 | **Automatic check** | Comments by itself when risky work moves toward release |
+| 🛠️ | **Create fix tasks** | One Jira task per failing check, no duplicates |
+| 🤖 | **2 Rovo agents + skill** | Release Captain (go/no-go) and Security Sentinel (CVE triage) |
+| 🔌 | **MCP server** | 8 tools for Rovo Studio, Cursor, Claude and other IDE agents |
+| 💬 | **Telegram bot** | `/check`, `/plan`, `/radar`, `/fix`, plus alerts |
+
+```mermaid
+flowchart LR
+    subgraph IN["📥 Reads"]
+        J["🟦 Jira<br/>blockers · CVE · owner · subtasks"]
+        C["📘 Confluence<br/>rollback runbooks"]
+        T["🕸️ Teamwork Graph<br/>PRs · deployments"]
+        P["⚙️ Team policy"]
+    end
+    E{{"🛡️ ShipGuard engine<br/>score · path to READY · history · roll-up"}}
+    subgraph OUT["📤 Acts and answers"]
+        A["🧩 Issue panel"]
+        B["🛰️ Global page"]
+        G["🚦 Workflow gate"]
+        AC["🔔 Automatic check"]
+        R["🤖 Rovo agents"]
+        M["🔌 MCP server"]
+        TG["💬 Telegram bot"]
+    end
+    J --> E
+    C --> E
+    T --> E
+    P --> E
+    E --> A
+    E --> B
+    E --> G
+    E --> AC
+    E --> R
+    E --> M
+    E --> TG
+```
+
 ## Test it in 60 seconds (judges start here)
 
 > [!NOTE]
@@ -206,3 +264,175 @@ Run from `shipguard-mcp/` with Node `^22.23.4 || ^24.22.1 || >=26.12.1` and the 
 | `audit:<ISSUE-KEY>` | Last 20 pre-deploy checks and overrides |
 | `history:<ISSUE-KEY>` | Last 30 score changes (trend chart and regressions) |
 | `autocheck:<ISSUE-KEY>` | Last automatic-check result (de-duplication) |
+
+---
+
+## 📊 How ShipGuard decides (visual guide)
+
+### Scoring at a glance
+
+Every issue starts at **100**. Each failing check takes points off:
+
+| | Check | Penalty |
+| :---: | :--- | :--- |
+| 🔴 | Open **security/CVE** blocker | `-45` each, and BLOCKED when *hard-block security* is on |
+| 🟠 | Open blocker (`is blocked by`, `depends on`) | `-35` each |
+| 🟡 | Unfinished subtasks | `-10` each (max `-20`) |
+| 👤 | No release owner | `-10` |
+| 📘 | No matching Confluence runbook | `-15` (`-10` if runbooks exist but none match) |
+| 🕸️ | PR without independent approval, self-approved or unreviewed merge | `-10` each |
+| 💥 | Latest deployment failed or rolled back | `-15` |
+| 🧪 | No successful staging deploy | `-5` |
+
+Teamwork Graph penalties are capped at `-30` in total. **READY** ≥ policy minimum (default 80) · **CAUTION** 50 up to the minimum · **BLOCKED** < 50, or an open security blocker.
+
+### Path to READY: the demo release, step by step
+
+```mermaid
+xychart-beta
+    title "Demo checkout release: score after each fix"
+    x-axis ["Now", "Resolve CVE blocker", "Resolve DB migration"]
+    y-axis "Ship confidence" 0 --> 100
+    bar [10, 55, 90]
+    line [80, 80, 80]
+```
+
+*Bars show the score after each fix; the line is the READY threshold (80). Two fixes take the release from 🔴 10 to 🟢 90.*
+
+### Where the demo penalties come from
+
+```mermaid
+pie showData
+    title "Demo checkout release: 90 points lost"
+    "CVE blocker" : 45
+    "DB migration blocker" : 35
+    "No release owner" : 10
+```
+
+### What happens when someone moves risky work toward release
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Dev as 👩‍💻 Developer
+    participant Jira as 🟦 Jira
+    participant SG as 🛡️ ShipGuard
+    participant TG as 💬 Telegram
+    Dev->>Jira: Move KAN-1 to "Done"
+    Jira->>SG: Issue updated (trigger)
+    SG->>SG: Score KAN-1 → 🔴 BLOCKED 10
+    SG-->>Jira: Comment: failing checks + path to READY
+    SG-->>TG: 🚨 Alert to the team chat
+    Note over Jira,SG: With the workflow gate on, the move is refused instead
+```
+
+### Verdict lifecycle
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> BLOCKED: open CVE blocker
+    BLOCKED --> CAUTION: resolve CVE (+45)
+    CAUTION --> READY: resolve migration (+35)
+    READY --> CAUTION: PR merged without review (-10) / deploy failed (-15)
+    READY --> [*]: ship 🚀
+```
+
+---
+
+## 🧰 Interactive guides
+
+<details>
+<summary><b>🧪 Judges: the 60-second test path</b></summary>
+
+1. Install with the 1-Click Install button.
+2. Go to **Apps → ShipGuard MCP**, type a project key, then click **Load demo data**.
+3. Look at the release radar: donut chart, score bars, shared blockers, next step per item.
+4. Open the 🔴 BLOCKED demo issue and look at the tabs: **Gates · Path to READY · Code & deploys · History**.
+5. Click **Create fix tasks**, then **Post report**.
+6. Move the issue to **Done**: the automatic check comments within seconds.
+7. On a site with Rovo, ask **Release Captain**: *"Is KAN-1 safe to deploy?"*
+
+</details>
+
+<details>
+<summary><b>🤖 Rovo agents: example conversations</b></summary>
+
+**Release Captain**
+> **You:** Is KAN-1 safe to deploy?
+> **Captain:** 🔴 BLOCKED — 10/100. Failing: KAN-2 (CVE, open), KAN-3 (migration, open), no owner. Path to READY: 1. Resolve KAN-2 → 55 · 2. Resolve KAN-3 → 90 READY. *Shall I create fix tasks?*
+
+**Security Sentinel**
+> **You:** Which security issues are blocking our releases?
+> **Sentinel:** 1 security blocker holds up 1 release: KAN-2 (CVE-2026-31337) blocks KAN-1. Fixing KAN-2 is the single highest-impact fix. *Shall I post the report on KAN-1?*
+
+*Agents only report what the tools return, and only write after you say yes.*
+
+</details>
+
+<details>
+<summary><b>🔌 Use ShipGuard from an IDE agent (MCP)</b></summary>
+
+1. In **Rovo Studio → Tools → Connected apps**, open `shipguard-mcp` and connect your MCP client (Cursor, Claude, etc.).
+2. Ask your agent: *"Check ShipGuard readiness for KAN-1 before I merge."*
+3. The agent calls `get-release-readiness` or `get-path-to-ready`, then records the decision with `record-deploy-check`.
+
+See [`skill.md`](./skill.md) for the full agent workflow.
+
+</details>
+
+<details>
+<summary><b>💬 Telegram bot: what a reply looks like</b></summary>
+
+```text
+🔴 BLOCKED 10/100 — KAN-1
+Release checkout-service v2.0 to production
+
+Failing gates
+✗ Open blocking issues: 2 unresolved blocker(s) (1 security/CVE): KAN-2, KAN-3.
+✗ No release owner assigned: Assign an owner before deploying.
+
+Path to READY
+1. Resolve KAN-2 (security/CVE) → CAUTION 55
+2. Resolve KAN-3 → READY 90
+```
+
+Setup steps are in [Telegram bot (ChatOps)](#telegram-bot-chatops).
+
+</details>
+
+<details>
+<summary><b>🗂️ Project structure</b></summary>
+
+```text
+shipguard-mcp/
+├── manifest.yml                  # Forge modules: panel, page, gate, trigger, webtrigger, agents, skill, MCP
+├── prompts/                      # Rovo agent instructions (Release Captain, Security Sentinel)
+├── skills/pre-deploy-check/      # Reusable rovo:skill
+├── src/
+│   ├── scoring-core.js           # Pure, tested logic: score, path to READY, trend, roll-up
+│   ├── readiness-engine.js       # Jira / Confluence / storage orchestration
+│   ├── teamwork-graph.js         # PRs + deployments from Teamwork Graph
+│   ├── demo-data.js              # One-click demo scenario
+│   ├── auto-check.js             # Trigger: automatic check + Telegram alert
+│   ├── workflow-gate.js          # Jira workflow validator
+│   ├── mcp-actions.js            # 8 tools shared by agents, skill and MCP
+│   ├── telegram-*.js, telegram.js# Telegram bot
+│   └── frontend/main-ui-kit/     # Issue panel + global page (UI Kit, charts, tabs)
+└── test/                         # 27 unit tests
+```
+
+</details>
+
+<details>
+<summary><b>❓ FAQ</b></summary>
+
+**Does ShipGuard use an LLM to score?** No. Scores follow fixed rules, so they are explainable and repeatable. The AI part is in the Rovo agents, which explain results and drive fixes.
+
+**What if Confluence or Teamwork Graph isn't connected?** That check is skipped (shown as PASS with a note), never failed.
+
+**Can it freeze our workflow?** No. If ShipGuard errors, the workflow gate lets the transition through.
+
+**Does any Jira data leave Atlassian?** Only if an admin turns on the Telegram bot, and then only to allow-listed chats.
+
+</details>
