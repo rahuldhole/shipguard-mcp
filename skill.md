@@ -29,6 +29,14 @@ Use **ShipGuard MCP** before merging or deploying any service tracked in Jira. I
    - **Input:** `{ "issueKey": "SHIP-1" }`
    - **When to use:** Only after the user confirms. Creates one `shipguard-remediation` subtask per failing gate; rerunning skips gates that already have an open subtask.
 
+7. **`get-path-to-ready`**
+   - **Input:** `{ "issueKey": "SHIP-1" }`
+   - **When to use:** To tell the user exactly what to do. Returns every fix ranked by points recovered, the shortest `plan` to READY with the projected score after each step, and the score `trend`.
+
+8. **`get-project-risk-radar`**
+   - **Input:** `{ "projectKey": "SHIP" }`
+   - **When to use:** Go/no-go across all open work in a project when it has no fix versions. Same shape as `get-version-readiness`.
+
 ## Recommended Pre-Deploy Agent Workflow
 
 1. Identify the Jira issue key from the branch, PR title, or user prompt (e.g., `SHIP-1`).

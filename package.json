@@ -1,6 +1,6 @@
 {
   "name": "shipguard-mcp",
-  "version": "2.3.0",
+  "version": "2.5.0",
   "description": "Pre-deploy release and security readiness across Jira and Confluence, exposed to Rovo Studio and IDE agents via Atlassian MCP (rovo:mcp).",
   "license": "MIT",
   "homepage": "https://github.com/rahuldhole/shipguard-mcp#readme",
@@ -23,7 +23,7 @@
     "login": "forge login",
     "provision": "forge site provision",
     "lint": "forge lint",
-    "test": "node --test test/scoring-core.test.mjs test/release-and-graph.test.mjs",
+    "test": "node --test test/scoring-core.test.mjs test/release-and-graph.test.mjs test/path-trend.test.mjs test/telegram.test.mjs",
     "deploy:dev": "forge deploy --non-interactive -e development",
     "install:dev": "(forge install --non-interactive --upgrade -s one-atlas-blfw.atlassian.net -p jira -e development || forge install --non-interactive -s one-atlas-blfw.atlassian.net -p jira -e development) && (forge install --non-interactive --upgrade -s one-atlas-blfw.atlassian.net -p confluence -e development || forge install --non-interactive -s one-atlas-blfw.atlassian.net -p confluence -e development)",
     "logs": "forge logs -e development --since 15m",

@@ -3,10 +3,13 @@ import { kvs } from '@forge/kvs';
 import {
   DEFAULT_POLICY,
   aggregateReleaseReadiness,
+  appendScoreHistory,
+  computePathToReady,
   computeReadinessScore,
   extractBlockers,
   rankRunbookPages,
   sanitizeShortText,
+  summarizeTrend,
 } from './scoring-core.js';
 import { fetchDevSignals } from './teamwork-graph.js';
 
@@ -159,6 +162,10 @@ export async function savePolicyConfig(updates) {
       typeof updates?.gateBlockOnCaution === 'boolean'
         ? updates.gateBlockOnCaution
         : current.gateBlockOnCaution,
+    autoCheckOnTransition:
+      typeof updates?.autoCheckOnTransition === 'boolean'
+        ? updates.autoCheckOnTransition
+        : current.autoCheckOnTransition,
     minReadyScore,
     updatedAt: new Date().toISOString(),
   };
@@ -173,10 +180,12 @@ export async function savePolicyConfig(updates) {
 export async function getRecentSampleIssues(limit = 5) {
   try {
     const safeLimit = Math.max(1, Math.min(10, Number(limit) || 5));
+    // The enhanced search endpoint rejects unbounded JQL, so restrict to recently updated work.
+    const sampleJql = 'updated >= -365d ORDER BY created DESC';
     const res = await api
       .asUser()
       .requestJira(
-        route`/rest/api/3/search/jql?jql=order%20by%20created%20DESC&fields=summary,status&maxResults=${safeLimit}`,
+        route`/rest/api/3/search/jql?jql=${sampleJql}&fields=summary,status&maxResults=${safeLimit}`,
         { headers: { Accept: 'application/json' } }
       );
 
@@ -210,6 +219,8 @@ export async function evaluateIssueReadiness(rawIssueKey, options = {}) {
     policy: presetPolicy,
     runbookResults,
     prefetchedIssue = null,
+    historySource = 'panel',
+    recordHistory = true,
   } = options || {};
   const queryKey = String(rawIssueKey || '').trim().toUpperCase();
   if (!queryKey) {
@@ -259,7 +270,7 @@ export async function evaluateIssueReadiness(rawIssueKey, options = {}) {
   // 3. Search Confluence for runbooks, read Teamwork Graph dev activity (PRs + deployments),
   //    and load the Forge KVS audit trail concurrently
   const cloudId = asApp ? null : resolveCloudId(explicitCloudId);
-  const [runbooks, devSignals, existingAudit] = await Promise.all([
+  const [runbooks, devSignals, existingAudit, existingHistory] = await Promise.all([
     runbookResults
       ? rankRunbookPages(runbookResults, { issueSummary: summary, issueKey, labels, siteOrigin })
       : searchConfluenceRunbooks(summary, issueKey, labels, siteOrigin, asApp),
@@ -267,18 +278,29 @@ export async function evaluateIssueReadiness(rawIssueKey, options = {}) {
       ? fetchDevSignals({ cloudId, issueId: issue.id })
       : Promise.resolve(null),
     kvs.get(`audit:${issueKey}`),
+    kvs.get(`history:${issueKey}`),
   ]);
   const auditTrail = Array.isArray(existingAudit) ? existingAudit : [];
 
-  // 4. Deterministic scoring using pure scoring-core engine
-  const { score, verdict, gates, securityRiskCount } = computeReadinessScore({
-    blockers,
-    subtasks,
-    assigneeName,
-    runbooks,
-    policy,
-    devSignals,
-  });
+  // 4. Deterministic scoring using pure scoring-core engine, plus the what-if "path to READY"
+  const scoringInputs = { blockers, subtasks, assigneeName, runbooks, policy, devSignals };
+  const { score, verdict, gates, securityRiskCount } = computeReadinessScore(scoringInputs);
+  const pathToReady = computePathToReady(scoringInputs);
+
+  // 5. Score history (trend + regression detection), stored only when something changed
+  let history = Array.isArray(existingHistory) ? existingHistory : [];
+  if (recordHistory) {
+    const next = appendScoreHistory(history, { score, verdict, source: historySource });
+    history = next.history;
+    if (next.appended) {
+      try {
+        await kvs.set(`history:${issueKey}`, history);
+      } catch {
+        // History is best-effort; never fail an evaluation because of it.
+      }
+    }
+  }
+  const trend = summarizeTrend(history);
 
   return {
     issueKey,
@@ -305,10 +327,15 @@ export async function evaluateIssueReadiness(rawIssueKey, options = {}) {
         }
       : null,
     auditTrail,
+    issueUrl: siteOrigin ? `${siteOrigin}/browse/${issueKey}` : null,
+    pathToReady,
+    history,
+    trend,
     evaluatedAt: new Date().toISOString(),
     _issueMeta: {
       projectId: String(fields.project?.id || ''),
       isSubtask: Boolean(fields.issuetype?.subtask),
+      hierarchyLevel: Number(fields.issuetype?.hierarchyLevel ?? 0),
       subtasks,
     },
   };
@@ -355,7 +382,7 @@ async function searchConfluenceRunbooks(
 /**
  * Persist a sanitized zero-PII pre-deploy audit entry for a previously evaluated readiness object.
  */
-async function persistAuditEntry(readiness, { actor = 'Agent', decision, notes = '' }) {
+export async function persistAuditEntry(readiness, { actor = 'Agent', decision, notes = '' }) {
   const cleanActor = sanitizeShortText(actor, 'Agent', 60);
   const cleanDecision = sanitizeShortText(
     decision || readiness.verdict,
@@ -408,8 +435,12 @@ export async function postReadinessComment({
   issueKey,
   cloudId,
   actor = 'Jira User',
+  asApp = false,
+  readiness: preEvaluated = null,
+  headline = null,
 }) {
-  const readiness = await evaluateIssueReadiness(issueKey, { cloudId });
+  const readiness =
+    preEvaluated || (await evaluateIssueReadiness(issueKey, { cloudId, asApp }));
   const normalizedKey = readiness.issueKey;
   const cleanActor = sanitizeShortText(actor, 'Jira User', 60);
 
@@ -430,14 +461,26 @@ export async function postReadinessComment({
     ],
   }));
 
+  const panelType =
+    readiness.verdict === 'READY' ? 'success' : readiness.verdict === 'CAUTION' ? 'warning' : 'error';
   const adfContent = [
     {
-      type: 'paragraph',
+      type: 'panel',
+      attrs: { panelType },
       content: [
         {
-          type: 'text',
-          text: `ShipGuard MCP Readiness Report — ${readiness.verdict} (${readiness.score}/100)`,
-          marks: [{ type: 'strong' }],
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: `ShipGuard — ${readiness.verdict} (${readiness.score}/100)`,
+              marks: [{ type: 'strong' }],
+            },
+            ...(headline ? [{ type: 'text', text: ` · ${headline}` }] : []),
+            ...(readiness.trend?.previousScore != null
+              ? [{ type: 'text', text: ` · ${readiness.trend.text}` }]
+              : []),
+          ],
         },
       ],
     },
@@ -446,6 +489,29 @@ export async function postReadinessComment({
       content: gateLines,
     },
   ];
+
+  const plan = readiness.pathToReady?.plan || [];
+  if (readiness.verdict !== 'READY' && plan.length > 0) {
+    adfContent.push({
+      type: 'paragraph',
+      content: [{ type: 'text', text: 'Path to READY:', marks: [{ type: 'strong' }] }],
+    });
+    adfContent.push({
+      type: 'orderedList',
+      content: plan.map((step) => ({
+        type: 'listItem',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              { type: 'text', text: step.title },
+              { type: 'text', text: ` → ${step.verdictAfter} (${step.scoreAfter}/100)` },
+            ],
+          },
+        ],
+      })),
+    });
+  }
 
   if (readiness.blockers.length > 0) {
     const blockerNodes = [{ type: 'text', text: 'Blocking Issues: ', marks: [{ type: 'strong' }] }];
@@ -519,8 +585,7 @@ export async function postReadinessComment({
     },
   };
 
-  const commentRes = await api
-    .asUser()
+  const commentRes = await requester(asApp)
     .requestJira(route`/rest/api/3/issue/${normalizedKey}/comment`, {
       method: 'POST',
       headers: {
@@ -612,28 +677,30 @@ export async function evaluateReleaseReadiness({
   versionName,
   cloudId,
   maxIssues = 20,
+  asApp = false,
 } = {}) {
   const projectKey = String(rawProjectKey || '').trim().toUpperCase();
   const cleanVersion = sanitizeShortText(versionName, '', 120);
   if (!PROJECT_KEY_PATTERN.test(projectKey)) {
     throw new Error(`Invalid Jira project key "${rawProjectKey}". Expected a key such as SHIP.`);
   }
-  if (!cleanVersion) {
-    throw new Error('versionName is required (the Jira fix version, e.g. "v1.2").');
-  }
   const limit = Math.max(1, Math.min(30, Number(maxIssues) || 20));
+  // With a fix version: that release. Without one: all open work in the project, so teams
+  // that don't use versions (e.g. Kanban spaces) still get a go/no-go "risk radar".
   const escapedVersion = cleanVersion.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  const jql = `project = "${projectKey}" AND fixVersion = "${escapedVersion}" ORDER BY priority DESC, key ASC`;
+  const jql = cleanVersion
+    ? `project = "${projectKey}" AND fixVersion = "${escapedVersion}" ORDER BY priority DESC, key ASC`
+    : `project = "${projectKey}" AND statusCategory != Done AND labels != "shipguard-remediation" ORDER BY priority DESC, updated DESC`;
+  const scopeLabel = cleanVersion || `All open work in ${projectKey}`;
 
   const [policy, searchRes, runbookResults] = await Promise.all([
     getPolicyConfig(),
-    api
-      .asUser()
+    requester(asApp)
       .requestJira(
         route`/rest/api/3/search/jql?jql=${jql}&fields=project,summary,status,priority,issuetype,issuelinks,subtasks,assignee,labels&maxResults=${limit}`,
         { headers: { Accept: 'application/json' } }
       ),
-    fetchRunbookCandidates(false).catch(() => null),
+    fetchRunbookCandidates(asApp).catch(() => null),
   ]);
 
   if (!searchRes.ok) {
@@ -645,7 +712,7 @@ export async function evaluateReleaseReadiness({
       detail = '';
     }
     throw new Error(
-      `Could not search ${projectKey} fix version "${cleanVersion}" (${searchRes.status})${
+      `Could not search ${projectKey} ${cleanVersion ? `fix version "${cleanVersion}"` : 'open work'} (${searchRes.status})${
         detail ? `: ${sanitizeShortText(detail, '', 200)}` : '.'
       }`
     );
@@ -663,6 +730,8 @@ export async function evaluateReleaseReadiness({
         policy,
         runbookResults: runbookResults || undefined,
         prefetchedIssue: rawIssue,
+        historySource: 'release',
+        asApp,
       });
     } catch (err) {
       return { issueKey: rawIssue.key, error: sanitizeShortText(err?.message, 'Evaluation failed', 200) };
@@ -670,23 +739,29 @@ export async function evaluateReleaseReadiness({
   });
 
   const rollup = aggregateReleaseReadiness(results, {
-    versionName: cleanVersion,
+    versionName: scopeLabel,
     projectKey,
     truncated,
   });
+  const issues = results
+    .filter((r) => !r.error)
+    .map((r) => ({
+      issueKey: r.issueKey,
+      summary: r.summary,
+      status: r.status,
+      assignee: r.assignee,
+      verdict: r.verdict,
+      score: r.score,
+      securityRiskCount: r.securityRiskCount,
+      nextStep: r.pathToReady?.plan?.[0]?.title || null,
+      trendDelta: r.trend?.delta || 0,
+    }));
   return {
     ...rollup,
+    scope: cleanVersion ? 'version' : 'project',
     truncated,
-    issues: results
-      .filter((r) => !r.error)
-      .map((r) => ({
-        issueKey: r.issueKey,
-        summary: r.summary,
-        status: r.status,
-        verdict: r.verdict,
-        score: r.score,
-        securityRiskCount: r.securityRiskCount,
-      })),
+    issues,
+    regressions: issues.filter((i) => i.trendDelta < 0).map((i) => i.issueKey),
     evaluatedAt: new Date().toISOString(),
   };
 }
@@ -699,8 +774,9 @@ export async function createRemediationTasks({
   issueKey: rawIssueKey,
   cloudId,
   actor = 'ShipGuard',
+  asApp = false,
 } = {}) {
-  const readiness = await evaluateIssueReadiness(rawIssueKey, { cloudId });
+  const readiness = await evaluateIssueReadiness(rawIssueKey, { cloudId, asApp });
   const failing = readiness.gates.filter((g) => !g.passed);
   if (failing.length === 0) {
     return {
@@ -725,8 +801,7 @@ export async function createRemediationTasks({
     throw new Error(`Could not determine project for ${readiness.issueKey}.`);
   }
 
-  const metaRes = await api
-    .asUser()
+  const metaRes = await requester(asApp)
     .requestJira(route`/rest/api/3/issue/createmeta/${projectId}/issuetypes`, {
       headers: { Accept: 'application/json' },
     });
@@ -735,17 +810,50 @@ export async function createRemediationTasks({
   }
   const meta = await metaRes.json();
   const issueTypes = meta?.issueTypes || meta?.values || [];
-  const subtaskType = issueTypes.find((t) => t?.subtask);
-  if (!subtaskType) {
-    throw new Error(
-      'This project has no subtask issue type, so remediation tasks cannot be created.'
+
+  // Jira only allows subtasks under standard-level work (Story/Task/Bug). Under an Epic
+  // (hierarchy level 1+), remediation work is created as standard child issues instead.
+  const isEpicLevel = Number(issueMeta.hierarchyLevel || 0) >= 1;
+  let childType;
+  if (isEpicLevel) {
+    const standard = issueTypes.filter(
+      (t) => !t?.subtask && Number(t?.hierarchyLevel ?? 0) === 0
     );
+    childType =
+      standard.find((t) => /^task$/i.test(t?.name || '')) ||
+      standard.find((t) => /^story$/i.test(t?.name || '')) ||
+      standard[0];
+    if (!childType) {
+      throw new Error(
+        'This project has no standard work type (Task/Story) to put under the epic, so remediation tasks cannot be created.'
+      );
+    }
+  } else {
+    childType = issueTypes.find((t) => t?.subtask);
+    if (!childType) {
+      throw new Error(
+        'This project has no subtask issue type, so remediation tasks cannot be created.'
+      );
+    }
   }
 
+  // Existing open remediation work: subtasks for standard issues, child issues for epics.
+  let openChildren = (issueMeta.subtasks || []).filter(
+    (st) => st.fields?.status?.statusCategory?.key !== 'done'
+  );
+  if (isEpicLevel) {
+    const childJql = `parent = "${readiness.issueKey}" AND labels = "shipguard-remediation" AND statusCategory != Done`;
+    const childRes = await requester(asApp)
+      .requestJira(route`/rest/api/3/search/jql?jql=${childJql}&fields=summary,status&maxResults=50`, {
+        headers: { Accept: 'application/json' },
+      });
+    if (childRes.ok) {
+      const childData = await childRes.json();
+      openChildren = Array.isArray(childData?.issues) ? childData.issues : [];
+    }
+  }
   const openSubtaskTitles = new Set(
-    (issueMeta.subtasks || [])
-      .filter((st) => st.fields?.status?.statusCategory?.key !== 'done')
-      .map((st) => String(st.fields?.summary || '').toLowerCase())
+    openChildren.map((st) => String(st.fields?.summary || '').toLowerCase())
   );
 
   const created = [];
@@ -762,14 +870,14 @@ export async function createRemediationTasks({
       skipped.push(`${title} (already open)`);
       continue;
     }
-    const res = await api.asUser().requestJira(route`/rest/api/3/issue`, {
+    const res = await requester(asApp).requestJira(route`/rest/api/3/issue`, {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({
         fields: {
           project: { id: projectId },
           parent: { key: readiness.issueKey },
-          issuetype: { id: subtaskType.id },
+          issuetype: { id: childType.id },
           summary: title,
           labels: ['shipguard-remediation'],
           description: {
@@ -794,7 +902,19 @@ export async function createRemediationTasks({
       const body = await res.json();
       created.push({ key: body.key, summary: title });
     } else {
-      failed.push(`${title} (HTTP ${res.status})`);
+      let reason = '';
+      try {
+        const errBody = await res.json();
+        reason = [
+          ...(Array.isArray(errBody?.errorMessages) ? errBody.errorMessages : []),
+          ...Object.values(errBody?.errors || {}),
+        ].join(' ');
+      } catch {
+        reason = '';
+      }
+      failed.push(
+        `${title} (HTTP ${res.status}${reason ? `: ${sanitizeShortText(reason, '', 160)}` : ''})`
+      );
     }
   }
 
